@@ -213,7 +213,7 @@ def test_voice_lifecycle_migration_is_additive_and_reversible(scratch: str) -> N
             )
     assert _alembic("upgrade", "head").returncode == 0
     with psycopg.connect(scratch) as conn:
-        marked = dict(
+        marked: dict[object, object] = dict(
             conn.execute("SELECT id, worker_completed_at IS NOT NULL FROM call_sessions").fetchall()
         )
         assert marked == {worker_call: True, browser_call: False}
