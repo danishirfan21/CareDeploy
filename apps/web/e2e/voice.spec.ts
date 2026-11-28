@@ -329,3 +329,69 @@ test("mobile layout has no horizontal overflow during a call", async ({
   expect(overflow).toBe(false);
   await expect(page.getByRole("button", { name: "End call" })).toBeVisible();
 });
+
+test("a worker claim alone does not make the call live: the agent must join the room", async ({
+  page,
+  request,
+}) => {
+  await page.addInitScript(() => {
+    window.__voiceTest = { holdAgent: true };
+  });
+  const s = await startCall(page);
+  await claim(request, s);
+  await setState(request, s, { conversation: "ready" });
+  // The backend now says "active", but no agent participant is in the room: still connecting.
+  await page.waitForTimeout(2_500);
+  await expect(page.getByTestId("connecting")).toContainText(
+    "Waiting for the agent to join",
+  );
+  await expect(
+    page.getByRole("button", { name: "Mute microphone" }),
+  ).toBeDisabled();
+  // The agent joins (and its audio is subscribed): now the call is live.
+  await page.evaluate(() => {
+    window.__voiceTest?.emit?.({ type: "agent_joined" });
+    window.__voiceTest?.emit?.({ type: "agent_audio", subscribed: true });
+  });
+  await expect(page.getByTestId("connecting")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Mute microphone" }),
+  ).toBeEnabled();
+});
+
+test("blocked browser audio offers Enable audio and reports success", async ({
+  page,
+  request,
+}) => {
+  await page.addInitScript(() => {
+    window.__voiceTest = { audioBlocked: true };
+  });
+  const s = await startCall(page);
+  await claim(request, s);
+  await setState(request, s, { conversation: "listening" });
+  await expect(page.getByTestId("audio-blocked")).toBeVisible();
+  await page.getByTestId("enable-audio").click();
+  await expect(page.getByTestId("audio-enabled")).toHaveText("Audio enabled.");
+  await expect(page.getByTestId("audio-blocked")).toHaveCount(0);
+});
+
+test("a failed Enable audio attempt says so and can be retried", async ({
+  page,
+  request,
+}) => {
+  await page.addInitScript(() => {
+    window.__voiceTest = { audioBlocked: true, startAudioFails: true };
+  });
+  const s = await startCall(page);
+  await claim(request, s);
+  await setState(request, s, { conversation: "listening" });
+  await page.getByTestId("enable-audio").click();
+  await expect(page.getByTestId("audio-failed")).toBeVisible();
+  await expect(page.getByTestId("audio-blocked")).toBeVisible();
+  await page.evaluate(() => {
+    if (window.__voiceTest) window.__voiceTest.startAudioFails = false;
+  });
+  await page.getByTestId("enable-audio").click();
+  await expect(page.getByTestId("audio-enabled")).toBeVisible();
+  await expect(page.getByTestId("audio-failed")).toHaveCount(0);
+});

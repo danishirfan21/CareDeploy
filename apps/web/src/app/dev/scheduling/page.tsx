@@ -122,12 +122,20 @@ export default function DevScheduling() {
   };
 
   const search = async () => {
-    const r = await call<PatientHit[]>(
-      clinicId,
-      `/patients?name=${encodeURIComponent(query)}`,
+    // Patient search goes through the dev server-side proxy: the directory needs the worker
+    // secret, which the browser must never hold.
+    const res = await fetch(
+      `/dev-api/patients?clinic=${encodeURIComponent(clinicId)}&name=${encodeURIComponent(query)}`,
     );
-    if (r.ok) setHits(r.data);
-    else fail(r.error);
+    const body = await res.json().catch(() => null);
+    if (res.ok) setHits(body as PatientHit[]);
+    else
+      fail(
+        (body as { error?: ApiErr } | null)?.error ?? {
+          code: "http_" + res.status,
+          message: "Patient search failed",
+        },
+      );
   };
 
   const verify = async () => {

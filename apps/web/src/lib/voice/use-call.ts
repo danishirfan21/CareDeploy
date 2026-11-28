@@ -13,6 +13,7 @@ import {
   createTransport,
   type VoiceTransport,
 } from "./transport";
+import { deriveReadiness, type Readiness } from "./readiness";
 
 export type TransportState =
   "connecting" | "connected" | "reconnecting" | "disconnected";
@@ -80,6 +81,12 @@ export function useCall() {
   const [muted, setMuted] = useState(false);
   const [transportState, setTransportState] =
     useState<TransportState>("connecting");
+  const [agentJoined, setAgentJoined] = useState(false);
+  const [agentAudio, setAgentAudio] = useState(false);
+  const [playbackAllowed, setPlaybackAllowed] = useState(true);
+  const [audioAttempt, setAudioAttempt] = useState<"ok" | "failed" | null>(
+    null,
+  );
 
   const transport = useRef<VoiceTransport | null>(null);
   const unsub = useRef<(() => void) | null>(null);
@@ -90,6 +97,7 @@ export function useCall() {
   const connectedAt = useRef(0);
   const endedAt = useRef(0);
   const polling = useRef(false);
+  const agentJoinedRef = useRef(false);
   const problemRef = useRef<CallProblem | null>(null);
   useEffect(() => {
     problemRef.current = problem;
@@ -149,18 +157,26 @@ export function useCall() {
         lastSeq.current = ev.events[ev.events.length - 1].seq;
         setEvents((prev) => [...prev, ...ev.events]);
       }
-      if (phaseRef.current === "connecting" && s.status === "active") {
+      // A worker claiming the session is not enough: the call is only live once the agent has
+      // actually joined the room too. Until then the join timeout stays armed.
+      if (
+        phaseRef.current === "connecting" &&
+        s.status === "active" &&
+        agentJoinedRef.current
+      ) {
         go("active");
       }
       if (
         phaseRef.current === "connecting" &&
         Date.now() - connectedAt.current > AGENT_JOIN_TIMEOUT_MS
       ) {
+        const claimed = s.status === "active";
         setProblem({
           kind: "agent_timeout",
           title: "The voice agent did not join",
-          detail:
-            "The call connected, but no voice agent worker picked it up in time. Check that the worker is running.",
+          detail: claimed
+            ? "A worker took the call but its agent never joined the room, so there is no audio. Check the worker logs."
+            : "The call connected, but no voice agent worker picked it up in time. Check that the worker is running.",
         });
         await endInternal("connection_failed");
         return;
@@ -225,6 +241,11 @@ export function useCall() {
       setSnapshot(null);
       setCreated(null);
       setMuted(false);
+      agentJoinedRef.current = false;
+      setAgentJoined(false);
+      setAgentAudio(false);
+      setPlaybackAllowed(true);
+      setAudioAttempt(null);
       lastSeq.current = undefined;
       endedAt.current = 0;
       setTransportState("connecting");
@@ -246,7 +267,14 @@ export function useCall() {
       unsub.current = t.subscribe((ev) => {
         if (ev.type === "connected") setTransportState("connected");
         else if (ev.type === "reconnecting") setTransportState("reconnecting");
-        else if (ev.type === "disconnected" || ev.type === "agent_left") {
+        else if (ev.type === "agent_joined") {
+          agentJoinedRef.current = true;
+          setAgentJoined(true);
+        } else if (ev.type === "agent_audio") setAgentAudio(ev.subscribed);
+        else if (ev.type === "audio_playback") {
+          setPlaybackAllowed(ev.allowed);
+          if (ev.allowed) setAudioAttempt((a) => (a === "failed" ? null : a));
+        } else if (ev.type === "disconnected" || ev.type === "agent_left") {
           setTransportState("disconnected");
           const p = phaseRef.current;
           if (p === "active" || p === "connecting") {
@@ -292,6 +320,14 @@ export function useCall() {
 
   const end = useCallback(() => endInternal("user_ended"), []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Must run from a click: browsers only lift an autoplay block on a user gesture. */
+  const enableAudio = useCallback(async () => {
+    const t = transport.current;
+    if (!t) return;
+    const ok = await t.startAudio().catch(() => false);
+    setAudioAttempt(ok ? "ok" : "failed");
+  }, []);
+
   const toggleMute = useCallback(async () => {
     const t = transport.current;
     if (!t) return;
@@ -307,6 +343,11 @@ export function useCall() {
     setSnapshot(null);
     setCreated(null);
     sessionId.current = null;
+    agentJoinedRef.current = false;
+    setAgentJoined(false);
+    setAgentAudio(false);
+    setPlaybackAllowed(true);
+    setAudioAttempt(null);
     go("idle");
   }, [go]);
 
@@ -322,7 +363,20 @@ export function useCall() {
     [],
   );
 
+  const readiness: Readiness = deriveReadiness({
+    status: snapshot?.status ?? (created ? "created" : null),
+    agentJoined,
+    agentAudio,
+    playbackAllowed,
+    conversation: snapshot?.live_state?.conversation,
+  });
+
   return {
+    readiness,
+    agentJoined,
+    playbackAllowed,
+    audioAttempt,
+    enableAudio,
     phase,
     created,
     snapshot,

@@ -9,6 +9,10 @@ export type TransportEvent =
   | { type: "reconnecting" }
   | { type: "agent_joined" }
   | { type: "agent_left" }
+  /** The agent's audio track is subscribed (true) or went away (false). */
+  | { type: "agent_audio"; subscribed: boolean }
+  /** Whether the browser currently allows audio playback (autoplay policy). */
+  | { type: "audio_playback"; allowed: boolean }
   | { type: "disconnected"; reason?: string };
 
 export class MicrophoneDeniedError extends Error {
@@ -22,6 +26,11 @@ export interface VoiceTransport {
   connect(url: string, token: string): Promise<void>;
   disconnect(): Promise<void>;
   setMicEnabled(enabled: boolean): Promise<void>;
+  /**
+   * Ask the browser to allow audio playback. Must be called from a user gesture. Resolves to
+   * whether playback is allowed afterwards, so the caller can report success or failure.
+   */
+  startAudio(): Promise<boolean>;
   subscribe(handler: (e: TransportEvent) => void): () => void;
 }
 

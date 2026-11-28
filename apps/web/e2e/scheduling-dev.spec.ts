@@ -63,3 +63,35 @@ test("verify a patient, book through proposal/confirm, then cancel", async ({
   await expect(page.getByTestId("dev-status")).toContainText("cancelled");
   await expect(page.getByTestId("appointment-row")).toHaveCount(0);
 });
+
+test("patient search runs through the server-side proxy; the browser never sees the worker secret", async ({
+  page,
+  request,
+}) => {
+  const seen: string[] = [];
+  page.on("request", (r) => seen.push(r.url() + JSON.stringify(r.headers())));
+  const clinics = (await (await request.get(`${api}/clinics`)).json()) as {
+    id: string;
+    name: string;
+  }[];
+  const north = clinics.find((c) => c.name === "Sandbox Family Clinic")!;
+  await page.goto("/dev/scheduling");
+  await page.getByLabel("Clinic", { exact: true }).selectOption(north.id);
+  await page.getByLabel("Patient name search").fill("Avery");
+  await page.getByRole("button", { name: "Search" }).click();
+  await expect(page.getByRole("button", { name: "Avery Quinn" })).toBeVisible();
+  expect(seen.some((u) => u.includes("/dev-api/patients"))).toBe(true);
+  expect(seen.join(" ")).not.toContain("e2e-worker-secret");
+  // The API itself refuses the same search without the secret.
+  const anon = await request.get(
+    `${api}/clinics/${north.id}/patients?name=Avery`,
+  );
+  expect(anon.status()).toBe(401);
+  const wild = await request.get(
+    `${api}/clinics/${north.id}/patients?name=%25%25`,
+    {
+      headers: { "X-Voice-Worker-Secret": "e2e-worker-secret" },
+    },
+  );
+  expect(await wild.json()).toEqual([]);
+});

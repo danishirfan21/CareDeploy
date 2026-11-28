@@ -14,6 +14,7 @@ import {
 import { api } from "@/lib/api/client";
 import { useFetch } from "@/lib/use-fetch";
 import { foldEvents } from "@/lib/voice/fold";
+import { READINESS_LABEL } from "@/lib/voice/readiness";
 import { useCall, type TransportState } from "@/lib/voice/use-call";
 
 const TRANSPORT_LABEL: Record<TransportState, string> = {
@@ -149,7 +150,46 @@ export default function Playground() {
           >
             {call.phase === "starting"
               ? "Starting the call…"
-              : "Connecting. Waiting for the voice agent to join…"}
+              : `Connecting. ${READINESS_LABEL[call.readiness]}`}
+          </p>
+        )}
+
+        {(call.phase === "connecting" || call.phase === "active") &&
+          !call.playbackAllowed && (
+            <div
+              data-testid="audio-blocked"
+              className="flex flex-wrap items-center gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900"
+            >
+              <span>
+                Your browser is blocking audio, so you will not hear the agent.
+              </span>
+              <button
+                type="button"
+                data-testid="enable-audio"
+                className="rounded-full bg-primary px-4 py-1.5 text-sm font-medium text-white"
+                onClick={() => void call.enableAudio()}
+              >
+                Enable audio
+              </button>
+            </div>
+          )}
+        {call.audioAttempt === "failed" && (
+          <p
+            role="alert"
+            data-testid="audio-failed"
+            className="rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger"
+          >
+            Audio could not be enabled. Allow sound for this site in your
+            browser settings, then try Enable audio again.
+          </p>
+        )}
+        {call.audioAttempt === "ok" && call.playbackAllowed && (
+          <p
+            role="status"
+            data-testid="audio-enabled"
+            className="text-sm text-muted"
+          >
+            Audio enabled.
           </p>
         )}
 

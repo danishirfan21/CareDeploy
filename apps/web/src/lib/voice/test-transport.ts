@@ -13,6 +13,12 @@ export interface VoiceTestControls {
   failNextConnect: boolean;
   denyMic: boolean;
   micEnabled: boolean;
+  /** Start with browser audio playback blocked (autoplay policy). */
+  audioBlocked: boolean;
+  /** Make the next Enable Audio attempt fail. */
+  startAudioFails: boolean;
+  /** Hold the agent back: connect without emitting agent_joined until the test does. */
+  holdAgent: boolean;
   connected: boolean;
   lastToken: string | null;
   emit: (e: TransportEvent) => void;
@@ -32,6 +38,9 @@ export function createTestTransport(): VoiceTransport {
     failNextConnect: preset.failNextConnect ?? false,
     denyMic: preset.denyMic ?? false,
     micEnabled: false,
+    audioBlocked: preset.audioBlocked ?? false,
+    startAudioFails: preset.startAudioFails ?? false,
+    holdAgent: preset.holdAgent ?? false,
     connected: false,
     lastToken: null,
     emit,
@@ -51,7 +60,16 @@ export function createTestTransport(): VoiceTransport {
         throw new MicrophoneDeniedError();
       }
       controls.micEnabled = true;
+      emit({ type: "audio_playback", allowed: !controls.audioBlocked });
+      if (controls.holdAgent) return;
       emit({ type: "agent_joined" });
+      emit({ type: "agent_audio", subscribed: true });
+    },
+    async startAudio() {
+      if (controls.startAudioFails) return false;
+      controls.audioBlocked = false;
+      emit({ type: "audio_playback", allowed: true });
+      return true;
     },
     async disconnect() {
       controls.connected = false;

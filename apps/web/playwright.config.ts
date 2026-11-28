@@ -43,6 +43,9 @@ export default defineConfig({
         NEXT_PUBLIC_API_URL: `http://localhost:${API_PORT}`,
         // Swaps the browser transport for the controlled test adapter (no audio).
         NEXT_PUBLIC_VOICE_TEST_TRANSPORT: "1",
+        // Server-only (not NEXT_PUBLIC_): lets the dev console's patient-search proxy call the
+        // trusted-worker patient directory. The browser never receives it.
+        CAREDEPLOY_DEV_WORKER_SECRET: "e2e-worker-secret",
       },
     },
   ],
