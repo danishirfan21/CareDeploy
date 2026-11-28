@@ -54,3 +54,15 @@ def test_livekit_inference_builds_without_any_openai_key(monkeypatch: pytest.Mon
     assert pipe.description["provider"] == "livekit_inference"
     assert type(pipe.stt).__module__.startswith("livekit.agents.inference")
     assert "OPENAI_API_KEY" not in os.environ
+
+
+def test_plugins_are_registered_at_import_not_inside_a_job_thread() -> None:
+    """LiveKit refuses plugin registration off the main thread. Importing the provider module
+    must already have imported (registered) both plugins, so build_pipeline never imports them in
+    a job thread. This crashed the first live call."""
+    import sys
+
+    import voice_agent.providers  # noqa: F401
+
+    assert "livekit.plugins.silero" in sys.modules
+    assert "livekit.plugins.openai" in sys.modules
