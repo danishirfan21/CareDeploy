@@ -11,7 +11,8 @@
    | --- | --- |
    | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | A LiveKit project (a free development project, or a self-hosted `livekit-server --dev`, whose dev credentials are printed by the server). Used by the API to mint scoped tokens and by the worker. |
    | `VOICE_WORKER_SECRET` | A long random string shared by the API and the worker. |
-   | `VOICE_OPENAI_API_KEY` | A key for the speech and language models, dedicated to this worker. The ambient `OPENAI_API_KEY` is never read. |
+   | `VOICE_PROVIDER` | `openai` (default) or `livekit_inference`. The second runs speech and language models through LiveKit Inference with the LiveKit key and secret, so no OpenAI key is needed. Record which one you used. |
+   | `VOICE_OPENAI_API_KEY` | Only for `VOICE_PROVIDER=openai`: a key for the speech and language models, dedicated to this worker. The ambient `OPENAI_API_KEY` is never read. |
    | `VOICE_STT_MODEL`, `VOICE_LLM_MODEL`, `VOICE_TTS_MODEL`, `VOICE_TTS_VOICE` | Optional. Defaults: `gpt-4o-mini-transcribe`, `gpt-4.1-mini`, `gpt-4o-mini-tts`, `ash`. Record the values you used in each test. |
 
 3. **Preflight.** Reports missing names only, never values, and contacts no provider:
@@ -102,3 +103,15 @@ Static inspection of the worker, the browser transport and the preflight found n
 ## After the tests
 
 Record each outcome in `implementation-status.md`, update the matching rows in `verification-debt.md` (VD-01 to VD-08, VD-12) and `verification-matrix.md`, and keep failures as failures. A test is "Passed" only when its expected column was observed and the database evidence agrees.
+
+## Non-inference connectivity checks (2026-11-28, local run)
+
+Executed against a real LiveKit Cloud project with no speech or language model invoked and no `OPENAI_API_KEY` used. These do **not** replace TEST-01 to TEST-13, which stay Not Run.
+
+| Check | Result |
+| --- | --- |
+| LiveKit URL, API key and secret authenticate (read-only `list_rooms`) | Passed |
+| The API's `mint_token` yields a room-scoped token: join and publish, no room admin, dispatches agent `caredeploy-voice` | Passed (claims inspected) |
+| A participant joins a room with that token (the browser's join, made with the Python SDK, not a browser) | Passed after one retry; the first signal attempt timed out |
+| `python -m voice_agent.worker start` registers with LiveKit Cloud (`registered worker`) | Passed; no job was dispatched |
+| Browser join, microphone, agent job claim, speech, tools | Not Run |

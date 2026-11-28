@@ -30,3 +30,16 @@ def test_ambient_openai_key_is_ignored() -> None:
     status = check({**FULL, "OPENAI_API_KEY": "sk-ambient", "VOICE_OPENAI_API_KEY": ""})
     assert status["VOICE_OPENAI_API_KEY"] == "missing"
     assert "OPENAI_API_KEY" not in render(status).replace("VOICE_OPENAI_API_KEY", "")
+
+
+def test_livekit_inference_needs_no_openai_key() -> None:
+    env = {k: v for k, v in FULL.items() if k != "VOICE_OPENAI_API_KEY"}
+    env["VOICE_PROVIDER"] = "livekit_inference"
+    status = check(env)
+    assert "VOICE_OPENAI_API_KEY" not in status
+    assert "READY for a live voice test." in render(status)
+
+
+def test_default_provider_still_requires_the_openai_key() -> None:
+    env = {k: v for k, v in FULL.items() if k != "VOICE_OPENAI_API_KEY"}
+    assert check(env)["VOICE_OPENAI_API_KEY"] == "missing"

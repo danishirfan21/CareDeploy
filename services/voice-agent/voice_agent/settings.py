@@ -31,6 +31,11 @@ class WorkerSettings:
     tts_model: str
     tts_voice: str
     openai_api_key: str
+    provider: str
+    inference_stt_model: str
+    inference_llm_model: str
+    inference_tts_model: str
+    inference_tts_voice: str
     request_timeout_seconds: float
 
     @classmethod
@@ -46,6 +51,11 @@ class WorkerSettings:
             tts_model=e("VOICE_TTS_MODEL", "gpt-4o-mini-tts"),
             tts_voice=e("VOICE_TTS_VOICE", "ash"),
             openai_api_key=e("VOICE_OPENAI_API_KEY", ""),
+            provider=e("VOICE_PROVIDER", "openai").strip().lower() or "openai",
+            inference_stt_model=e("VOICE_INFERENCE_STT_MODEL", "deepgram/nova-3"),
+            inference_llm_model=e("VOICE_INFERENCE_LLM_MODEL", "openai/gpt-4.1-mini"),
+            inference_tts_model=e("VOICE_INFERENCE_TTS_MODEL", "cartesia/sonic-2"),
+            inference_tts_voice=e("VOICE_INFERENCE_TTS_VOICE", ""),
             request_timeout_seconds=float(e("VOICE_SCHEDULING_TIMEOUT_SECONDS", "8")),
         )
 
@@ -54,9 +64,10 @@ class WorkerSettings:
         API_SECRET are checked too because the worker cannot register without them."""
         need = {
             "VOICE_WORKER_SECRET": self.worker_secret,
-            "VOICE_OPENAI_API_KEY": self.openai_api_key,
             "LIVEKIT_URL": os.environ.get("LIVEKIT_URL", ""),
             "LIVEKIT_API_KEY": os.environ.get("LIVEKIT_API_KEY", ""),
             "LIVEKIT_API_SECRET": os.environ.get("LIVEKIT_API_SECRET", ""),
         }
+        if self.provider == "openai":
+            need["VOICE_OPENAI_API_KEY"] = self.openai_api_key
         return [k for k, v in need.items() if not v]

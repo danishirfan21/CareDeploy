@@ -26,7 +26,16 @@ class Pipeline:
     description: dict[str, str]
 
 
+PROVIDERS = ("openai", "livekit_inference")
+
+
 def build_pipeline(settings: WorkerSettings) -> Pipeline:
+    """``VOICE_PROVIDER`` selects the pipeline: ``openai`` (default, own key) or
+    ``livekit_inference`` (billed through the LiveKit project; no OpenAI key)."""
+    if settings.provider == "livekit_inference":
+        return _build_livekit_inference(settings)
+    if settings.provider != "openai":
+        raise ProviderNotConfigured(["VOICE_PROVIDER (one of: " + ", ".join(PROVIDERS) + ")"])
     if not settings.openai_api_key:
         raise ProviderNotConfigured(["VOICE_OPENAI_API_KEY"])
     from livekit.plugins import openai, silero
@@ -42,6 +51,37 @@ def build_pipeline(settings: WorkerSettings) -> Pipeline:
             "stt": settings.stt_model,
             "llm": settings.llm_model,
             "tts": settings.tts_model,
+            "vad": "silero (local)",
+        },
+    )
+
+
+def _build_livekit_inference(settings: WorkerSettings) -> Pipeline:
+    """LiveKit Inference: STT, LLM and TTS are served through the LiveKit project and use its API
+    key and secret. Constructing these clients makes no network call; usage starts with a call."""
+    import os
+
+    from livekit.agents import inference
+    from livekit.plugins import silero
+
+    absent = [
+        n for n in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET") if not os.environ.get(n)
+    ]
+    if absent:
+        raise ProviderNotConfigured(absent)
+    tts_kwargs: dict[str, Any] = (
+        {"voice": settings.inference_tts_voice} if settings.inference_tts_voice else {}
+    )
+    return Pipeline(
+        stt=inference.STT(model=settings.inference_stt_model),
+        llm=inference.LLM(model=settings.inference_llm_model),
+        tts=inference.TTS(model=settings.inference_tts_model, **tts_kwargs),
+        vad=silero.VAD.load(),
+        description={
+            "provider": "livekit_inference",
+            "stt": settings.inference_stt_model,
+            "llm": settings.inference_llm_model,
+            "tts": settings.inference_tts_model,
             "vad": "silero (local)",
         },
     )

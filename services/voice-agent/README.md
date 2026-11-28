@@ -18,7 +18,9 @@ python -m venv .venv
 | `VOICE_WORKER_SECRET` | worker and API | Shared secret for the worker channel. Use a long random value. |
 | `CAREDEPLOY_API_URL` | worker | Backend base URL (default `http://localhost:8000`). |
 | `VOICE_OPENAI_API_KEY` | worker | Speech and LLM provider key. Deliberately not `OPENAI_API_KEY`. |
-| `VOICE_LLM_MODEL`, `VOICE_STT_MODEL`, `VOICE_TTS_MODEL`, `VOICE_TTS_VOICE` | worker | Optional model overrides. |
+| `VOICE_LLM_MODEL`, `VOICE_STT_MODEL`, `VOICE_TTS_MODEL`, `VOICE_TTS_VOICE` | worker | Optional model overrides (OpenAI provider). |
+| `VOICE_PROVIDER` | worker | `openai` (default) or `livekit_inference`. With `livekit_inference`, speech and language models run through LiveKit Inference, authenticated by the LiveKit key and secret, so no OpenAI key is needed. Usage is billed to the LiveKit project. |
+| `VOICE_INFERENCE_STT_MODEL`, `VOICE_INFERENCE_LLM_MODEL`, `VOICE_INFERENCE_TTS_MODEL`, `VOICE_INFERENCE_TTS_VOICE` | worker | Optional LiveKit Inference model overrides (defaults `deepgram/nova-3`, `openai/gpt-4.1-mini`, `cartesia/sonic-2`, SDK default voice). |
 
 The backend also needs `LIVEKIT_*` and `VOICE_WORKER_SECRET` to create sessions; without them the Playground reports exactly which variables are missing.
 

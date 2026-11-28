@@ -18,13 +18,22 @@ REQUIRED: tuple[tuple[str, str], ...] = (
     ("VOICE_WORKER_SECRET", "secret shared by the API and the worker"),
     ("VOICE_OPENAI_API_KEY", "OpenAI key dedicated to the voice worker"),
 )
+COMMON = REQUIRED[:4]
+PROVIDER_KEYS = {"openai": REQUIRED[4:], "livekit_inference": ()}
 PLACEHOLDER_HINTS = ("changeme", "your-", "example", "xxxx", "placeholder")
+
+
+def required_for(env: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
+    """Required variables for the provider named by ``VOICE_PROVIDER`` (default ``openai``).
+    ``livekit_inference`` needs no OpenAI key: usage is billed through the LiveKit project."""
+    provider = env.get("VOICE_PROVIDER", "").strip().lower() or "openai"
+    return COMMON + PROVIDER_KEYS.get(provider, REQUIRED[4:])
 
 
 def check(env: Mapping[str, str]) -> dict[str, str]:
     """Maps each required variable to ``set``, ``missing`` or ``placeholder``."""
     out: dict[str, str] = {}
-    for name, _ in REQUIRED:
+    for name, _ in required_for(env):
         value = env.get(name, "").strip()
         if not value:
             out[name] = "missing"
@@ -37,8 +46,9 @@ def check(env: Mapping[str, str]) -> dict[str, str]:
 
 def render(status: Mapping[str, str]) -> str:
     lines = ["Live voice credential preflight (values are never shown)"]
-    for name, purpose in REQUIRED:
-        lines.append(f"  {status[name]:<12} {name}  - {purpose}")
+    purposes = dict(REQUIRED)
+    for name, state in status.items():
+        lines.append(f"  {state:<12} {name}  - {purposes[name]}")
     ready = all(v == "set" for v in status.values())
     lines.append(
         "READY for a live voice test." if ready else "NOT READY: live voice tests are blocked."
