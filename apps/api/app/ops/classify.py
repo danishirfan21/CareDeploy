@@ -102,6 +102,10 @@ def classify(
 
     if outcome == "escalated" or escalation_reason:
         return Classification("escalated", task, "The caller was referred to clinic staff.")
+    if any(o.status == "succeeded" for o in ops):
+        # A change committed on this call and nothing contradicts it. The ledger is the proof, so
+        # a worker error that arrived afterwards (a crash, a lost connection) does not erase it.
+        return Classification("completed", task, "The operations ledger shows it committed.")
     if status == "failed" or outcome == "failed":
         return Classification("failed", task, error or "The call ended with an error.")
     if outcome == "information_provided":

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
+from app.api.voice import require_worker
 from app.db.session import get_sessionmaker
 from app.models import Patient
 from app.scheduling import auth as auth_mod
@@ -76,22 +77,32 @@ def _respond(outcome: Outcome) -> JSONResponse:
 
 
 # ---- patients & verification (simulated) -------------------------------------------------
-@router.get("/patients", response_model=list[PatientSummary], summary="Look up patients")
+@router.get(
+    "/patients",
+    response_model=list[PatientSummary],
+    summary="Look up patients (trusted worker only)",
+    dependencies=[Depends(require_worker)],
+)
 async def lookup_patients(
     clinic_id: uuid.UUID,
     name: Annotated[str | None, Query(min_length=2, max_length=100)] = None,
     phone: Annotated[str | None, Query(min_length=4, max_length=40)] = None,
 ) -> list[PatientSummary]:
-    """Patient directory. Returns id and name only, never other fields."""
+    """Patient directory for the trusted voice worker and the dev console's server-side proxy.
+    Requires ``X-Voice-Worker-Secret``: a public browser must not be able to enumerate patients.
+    Search text is matched literally (LIKE wildcards are escaped), so ``%`` or ``_`` cannot list
+    the directory. Returns id and name only. This is a development-grade boundary over synthetic
+    data, not a production patient-data security model."""
+    name, phone = (name or "").strip() or None, (phone or "").strip() or None
     if not name and not phone:
         raise InvalidInput("Provide name or phone.")
     async with get_sessionmaker()() as session:
         await ensure_clinic(session, clinic_id)
         query = select(Patient).where(Patient.clinic_id == clinic_id)
         if name:
-            query = query.where(Patient.full_name.ilike(f"%{name}%"))
+            query = query.where(Patient.full_name.icontains(name, autoescape=True))
         if phone:
-            query = query.where(Patient.phone.contains(phone))
+            query = query.where(Patient.phone.contains(phone, autoescape=True))
         rows = await session.scalars(query.order_by(Patient.full_name).limit(10))
         return [PatientSummary(id=p.id, full_name=p.full_name) for p in rows]
 

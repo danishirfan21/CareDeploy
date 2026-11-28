@@ -2,9 +2,11 @@
 authorization, tenant isolation and configuration semantics."""
 
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
 
@@ -606,12 +608,95 @@ async def test_token_is_bound_to_patient_and_clinic(world: World) -> None:
     assert r.status_code in (403, 404)  # a Northstar patient does not exist at Lakeside
 
 
-async def test_patient_lookup_exposes_only_id_and_name(world: World) -> None:
-    r = await world.client.get(world.url(world.north, "/patients"), params={"name": "avery"})
+PATIENT_SECRET = {"X-Voice-Worker-Secret": "lookup-test-secret"}
+
+
+@pytest.fixture
+def lookup_secret() -> Iterator[None]:
+    """Configure the trusted-worker secret the patient directory requires."""
+    from app.config import Settings, get_settings
+    from app.main import app
+
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        voice_worker_secret=PATIENT_SECRET["X-Voice-Worker-Secret"]
+    )
+    yield
+    app.dependency_overrides.pop(get_settings, None)
+
+
+async def test_patient_lookup_exposes_only_id_and_name(world: World, lookup_secret: None) -> None:
+    r = await world.client.get(
+        world.url(world.north, "/patients"), params={"name": "avery"}, headers=PATIENT_SECRET
+    )
     assert r.status_code == 200
     assert set(r.json()[0]) == {"id", "full_name"}
-    r = await world.client.get(world.url(world.north, "/patients"), params={"name": "casey"})
+    r = await world.client.get(
+        world.url(world.north, "/patients"), params={"name": "casey"}, headers=PATIENT_SECRET
+    )
     assert r.json() == []  # tenant isolation: Lakeside patient invisible at Northstar
+
+
+async def test_patient_lookup_rejects_anonymous_and_wrong_secret(
+    world: World, lookup_secret: None
+) -> None:
+    url = world.url(world.north, "/patients")
+    anon = await world.client.get(url, params={"name": "avery"})
+    assert anon.status_code == 401
+    wrong = await world.client.get(
+        url, params={"name": "avery"}, headers={"X-Voice-Worker-Secret": "nope"}
+    )
+    assert wrong.status_code == 401
+    assert "Avery" not in anon.text + wrong.text
+
+
+async def test_patient_lookup_is_closed_when_no_secret_is_configured(world: World) -> None:
+    from app.config import Settings, get_settings
+    from app.main import app
+
+    app.dependency_overrides[get_settings] = lambda: Settings(voice_worker_secret="")
+    try:
+        r = await world.client.get(
+            world.url(world.north, "/patients"), params={"name": "avery"}, headers=PATIENT_SECRET
+        )
+    finally:
+        app.dependency_overrides.pop(get_settings, None)
+    assert r.status_code == 503  # fail closed, never open
+
+
+@pytest.mark.parametrize("probe", ["%%", "__", "%_", "a%", "\\\\", "%a_"])
+async def test_patient_lookup_does_not_treat_wildcards_as_patterns(
+    world: World, lookup_secret: None, probe: str
+) -> None:
+    """``%`` and ``_`` are literal characters, so they cannot enumerate the directory."""
+    r = await world.client.get(
+        world.url(world.north, "/patients"), params={"name": probe}, headers=PATIENT_SECRET
+    )
+    assert r.status_code == 200
+    assert r.json() == []
+    phone = await world.client.get(
+        world.url(world.north, "/patients"), params={"phone": "%%%%"}, headers=PATIENT_SECRET
+    )
+    assert phone.json() == []
+
+
+async def test_patient_lookup_blank_search_is_rejected(world: World, lookup_secret: None) -> None:
+    r = await world.client.get(
+        world.url(world.north, "/patients"), params={"name": "  "}, headers=PATIENT_SECRET
+    )
+    assert r.status_code == 422 or r.status_code == 400
+
+
+async def test_patient_lookup_by_phone_still_works_and_stays_in_clinic(
+    world: World, lookup_secret: None
+) -> None:
+    ok = await world.client.get(
+        world.url(world.north, "/patients"), params={"phone": "555-0101"}, headers=PATIENT_SECRET
+    )
+    assert [p["full_name"] for p in ok.json()] == ["Avery Quinn"]
+    other = await world.client.get(
+        world.url(world.lake, "/patients"), params={"phone": "555-0101"}, headers=PATIENT_SECRET
+    )
+    assert other.json() == []
 
 
 async def test_errors_do_not_leak_internals(world: World) -> None:

@@ -56,6 +56,7 @@ class CallSession(Base):
         ),
         Index("ix_call_sessions_clinic_created", "clinic_id", "created_at"),
         Index("ix_call_sessions_clinic_class", "clinic_id", "outcome_class"),
+        Index("ix_call_sessions_status", "status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -88,6 +89,9 @@ class CallSession(Base):
     outcome_class: Mapped[str | None] = mapped_column(String(20))
     task_type: Mapped[str | None] = mapped_column(String(30))
     classified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set once, when the worker's own completion report is accepted. A terminal session without it
+    # was ended by the browser or the lifecycle sweep, and its outcome comes from the ledger only.
+    worker_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class CallEvent(Base):

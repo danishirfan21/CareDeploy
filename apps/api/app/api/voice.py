@@ -14,7 +14,7 @@ Errors are `{"detail": ...}` like M1; voice-specific ones carry `{"code", "messa
 import hmac
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -25,8 +25,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings, get_settings
 from app.db.session import get_session
 from app.deploy.service import NO_ACTIVE_MESSAGE, active_deployment
-from app.models import CallEvent, CallSession, Clinic, ConfigVersion, Deployment
-from app.ops.calls import classify_session
+from app.models import CallEvent, CallSession, Clinic, ConfigVersion, Deployment, Operation
+from app.ops.lifecycle import (
+    WORKER_LOST,
+    classify_session,
+    finalize_stale,
+    finish,
+    ledger_for,
+    link_operation_ids,
+)
 from app.ops.redact import scrub
 from app.scheduling.runtime import Clock, get_clock
 from app.schemas.clinic import ClinicConfig
@@ -133,11 +140,30 @@ async def _active(
     return clinic, cv, dep
 
 
-async def _session(db: AsyncSession, session_id: uuid.UUID) -> CallSession:
-    cs = await db.get(CallSession, session_id)
+async def _session(db: AsyncSession, session_id: uuid.UUID, *, lock: bool = False) -> CallSession:
+    """Load a call session. ``lock=True`` takes a row lock held until the request commits and
+    re-reads the row, so concurrent finishers (browser end, worker complete, sweep) serialize and
+    each acts on what the previous one committed, never on a stale copy."""
+    if lock:
+        cs = await db.scalar(
+            select(CallSession)
+            .where(CallSession.id == session_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    else:
+        cs = await db.get(CallSession, session_id)
     if cs is None:
         raise HTTPException(404, detail="Call session not found.")
     return cs
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 def mint_token(settings: Settings, cs: CallSession, expires: timedelta) -> str:
@@ -215,6 +241,8 @@ async def create_session(
     clinic, cv, dep = await _active(db, clinic_id)
     config = ClinicConfig.model_validate(cv.snapshot)
     now = clock()
+    # Opportunistic cleanup of this clinic's abandoned or silent sessions (bounded, DB-coordinated).
+    await finalize_stale(db, now, stale_seconds=settings.voice_stale_seconds, clinic_id=clinic.id)
     expires = timedelta(seconds=settings.voice_token_ttl_seconds)
     session_id = uuid.uuid4()
     cs = CallSession(
@@ -250,8 +278,20 @@ async def create_session(
 
 
 @router.get("/voice/sessions/{session_id}")
-async def get_session_read(session_id: uuid.UUID, db: Db) -> VoiceSessionRead:
-    return await _read_full(db, await _session(db, session_id))
+async def get_session_read(
+    session_id: uuid.UUID,
+    db: Db,
+    settings: Settings = Depends(get_settings),
+    clock: Clock = Depends(get_clock),
+) -> VoiceSessionRead:
+    cs = await _session(db, session_id)
+    if cs.status not in TERMINAL or cs.worker_completed_at is None:
+        # Reading a call is the moment a silent worker is noticed; no browser connection needed.
+        await finalize_stale(
+            db, clock(), stale_seconds=settings.voice_stale_seconds, session_id=session_id
+        )
+        cs = await _session(db, session_id)
+    return await _read_full(db, cs)
 
 
 @router.get("/voice/sessions/{session_id}/events")
@@ -282,34 +322,21 @@ async def list_events(
     )
 
 
-def _finish(
-    cs: CallSession, status: str, now: datetime, ended_by: str, outcome: str | None = None
-) -> None:
-    if cs.status in TERMINAL:
-        return
-    cs.status = status
-    cs.ended_at = now
-    cs.ended_by = ended_by
-    cs.duration_seconds = round((now - (cs.started_at or cs.created_at)).total_seconds(), 3)
-    if outcome and not cs.outcome:
-        cs.outcome = outcome
-
-
 @router.post("/voice/sessions/{session_id}/end")
 async def end_session(
     session_id: uuid.UUID, body: EndRequest, db: Db, clock: Clock = Depends(get_clock)
 ) -> VoiceSessionRead:
     """The browser left the room. A call nobody answered is `abandoned`; otherwise `completed`
     (the worker may still add its outcome afterwards)."""
-    cs = await _session(db, session_id)
+    cs = await _session(db, session_id, lock=True)
     if cs.status == "created":
-        _finish(
+        finish(
             cs, "failed" if body.reason == "connection_failed" else "abandoned", clock(), "browser"
         )
         if body.reason in ("connection_failed", "microphone_denied"):
             cs.error = body.reason
     elif cs.status == "active":
-        _finish(cs, "completed", clock(), "browser")
+        finish(cs, "completed", clock(), "browser")
     if cs.status in TERMINAL:
         await classify_session(db, cs, clock())
     await db.commit()
@@ -321,7 +348,7 @@ async def end_session(
 async def claim(
     session_id: uuid.UUID, body: WorkerClaim, db: Db, clock: Clock = Depends(get_clock)
 ) -> WorkerContext:
-    cs = await _session(db, session_id)
+    cs = await _session(db, session_id, lock=True)
     if body.room_name != cs.room_name:
         raise _err(403, "room_mismatch", "Room does not belong to this call session.")
     now = clock()
@@ -333,6 +360,7 @@ async def claim(
         raise _err(409, "session_expired", "Call session expired before the worker joined.")
     cs.status = "active"
     cs.started_at = now
+    cs.live_state_at = now  # the stale-session clock starts at the claim
     await db.commit()
     _, cv = await _published(db, cs.clinic_id, cs.config_version)
     return WorkerContext(
@@ -347,7 +375,7 @@ async def claim(
 
 @router.post("/voice/worker/sessions/{session_id}/events", dependencies=[Depends(require_worker)])
 async def ingest_events(session_id: uuid.UUID, body: CallEventsIn, db: Db) -> CallEventsAccepted:
-    cs = await _session(db, session_id)
+    cs = await _session(db, session_id, lock=True)
     rows = [
         {
             "id": uuid.uuid4(),
@@ -370,6 +398,26 @@ async def ingest_events(session_id: uuid.UUID, body: CallEventsIn, db: Db) -> Ca
         .returning(CallEvent.id)
     )
     inserted = len((await db.execute(stmt)).all())
+    # Persist scheduling operation references as they happen, so a worker that dies before it can
+    # report them still leaves the call linked to its ledger entries.
+    seen = [
+        str(e.payload.get("operation_id"))
+        for e in body.events
+        if e.kind == "tool"
+        and e.payload.get("phase") == "finished"
+        and e.payload.get("operation_id")
+    ]
+    if seen:
+        known = {
+            str(i)
+            for i in await db.scalars(
+                select(Operation.id).where(
+                    Operation.clinic_id == cs.clinic_id,
+                    Operation.id.in_([uuid.UUID(x) for x in seen if _is_uuid(x)]),
+                )
+            )
+        }
+        link_operation_ids(cs, [x for x in seen if x in known])
     await db.commit()
     return CallEventsAccepted(accepted=inserted, duplicates=len(rows) - inserted)
 
@@ -378,7 +426,7 @@ async def ingest_events(session_id: uuid.UUID, body: CallEventsIn, db: Db) -> Ca
 async def put_state(
     session_id: uuid.UUID, body: LiveStateIn, db: Db, clock: Clock = Depends(get_clock)
 ) -> dict[str, bool]:
-    cs = await _session(db, session_id)
+    cs = await _session(db, session_id, lock=True)
     cs.live_state = scrub(body.state)
     cs.live_state_at = clock()
     await db.commit()
@@ -389,8 +437,36 @@ async def put_state(
 async def complete(
     session_id: uuid.UUID, body: CallComplete, db: Db, clock: Clock = Depends(get_clock)
 ) -> VoiceSessionRead:
-    cs = await _session(db, session_id)
-    _finish(cs, body.status, clock(), "worker")
+    cs = await _session(db, session_id, lock=True)
+    now = clock()
+    if cs.worker_completed_at is not None:
+        # Duplicate report (a retry, or a second delivery): keep the first accurate result and only
+        # pick up operation references that were not known yet.
+        if body.operation_ids:
+            link_operation_ids(cs, body.operation_ids)
+        await classify_session(db, cs, now)
+        await db.commit()
+        return await _read_full(db, cs)
+    link_operation_ids(cs, body.operation_ids)
+    ops = await ledger_for(db, cs)
+    committed = any(o.status == "succeeded" for o in ops)
+    status = body.status
+    if committed and status != "completed":
+        # The ledger shows a change committed. A worker error reported afterwards must not turn a
+        # successful call into a failed one; the error is kept as a metric, not as the call error.
+        status = "completed"
+    superseded = cs.status in TERMINAL and cs.ended_by == "system"
+    if superseded:
+        # The sweep finalized this call while the worker was silent; the worker's own report is
+        # better evidence than "worker_lost", so it replaces that finalization.
+        cs.status = status
+        cs.ended_by = "worker"
+        if cs.error == WORKER_LOST:
+            cs.error = None
+    else:
+        finish(cs, status, now, "worker")
+        if cs.status == "abandoned" and status == "completed" and cs.started_at:
+            cs.status = "completed"
     # The worker's findings are authoritative even if the browser hung up first.
     if body.outcome:
         cs.outcome = body.outcome
@@ -398,15 +474,16 @@ async def complete(
         cs.summary = body.summary
     if body.escalation_reason:
         cs.escalation_reason = body.escalation_reason
+    metrics = scrub(body.metrics)
     if body.error:
-        cs.error = body.error
-    if cs.status == "abandoned" and body.status == "completed" and cs.started_at:
-        cs.status = "completed"
-    if body.operation_ids:
-        cs.operation_ids = list(dict.fromkeys([*(cs.operation_ids or []), *body.operation_ids]))
-    cs.metrics = scrub(body.metrics)
+        if status == body.status:
+            cs.error = body.error
+        else:
+            metrics = {**metrics, "worker_error": body.error[:200]}
+    cs.metrics = metrics
     cs.provider_usage = scrub(body.provider_usage)
     cs.live_state = {**(cs.live_state or {}), "ended": True}
-    await classify_session(db, cs, clock())
+    cs.worker_completed_at = now
+    await classify_session(db, cs, now)
     await db.commit()
     return await _read_full(db, cs)

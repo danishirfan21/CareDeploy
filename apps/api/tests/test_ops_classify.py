@@ -210,3 +210,20 @@ def test_broken_rate_file_means_no_pricing_not_a_crash(tmp_path: Path) -> None:
     assert load_rates(str(bad)) is EMPTY
     assert load_rates(str(tmp_path / "missing.json")) is EMPTY
     assert load_rates("") is EMPTY
+
+
+def test_committed_operation_is_not_erased_by_a_worker_failure() -> None:
+    """A succeeded ledger entry with no claimed outcome (the worker died before reporting) is a
+    completed call, even if the record also carries a worker error."""
+    r = run(status="failed", error="worker_lost", ops=[op("book", "succeeded")])
+    assert r.outcome_class == "completed"
+    assert r.task_type == "booking"
+
+
+def test_processing_operation_still_wins_over_a_succeeded_one() -> None:
+    ops = [LedgerOp("a", "book", "succeeded"), LedgerOp("b", "cancel", "processing")]
+    assert run(status="failed", ops=ops).outcome_class == "unknown"
+
+
+def test_failed_operation_alone_is_still_failed() -> None:
+    assert run(status="failed", ops=[op("book", "failed")]).outcome_class == "failed"

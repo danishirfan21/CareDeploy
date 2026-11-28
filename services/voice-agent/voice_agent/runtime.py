@@ -37,6 +37,10 @@ _AGENT_TO_CONV = {
 }
 
 
+HEARTBEAT_SECONDS = 15.0  # state is re-sent at least this often, so the backend can tell a live
+# worker from a dead one without relying on the browser
+
+
 class CallRuntime:
     def __init__(
         self,
@@ -56,6 +60,7 @@ class CallRuntime:
         self.response_latencies_ms: list[int] = []
         self._user_stopped_at: float | None = None
         self._dirty = True
+        self._last_push = monotonic()
         self._task: asyncio.Task[None] | None = None
         self._started = monotonic()
         self.errors: list[str] = []
@@ -86,8 +91,9 @@ class CallRuntime:
 
     async def sync(self) -> None:
         await self.rec.flush()
-        if self._dirty:
+        if self._dirty or self._mono() - self._last_push >= HEARTBEAT_SECONDS:
             self._dirty = False
+            self._last_push = self._mono()
             await self.rec.push_state(self.live_state())
 
     # ------------------------------------------------------------------ transport ----------

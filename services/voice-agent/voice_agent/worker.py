@@ -12,7 +12,6 @@ configuration there. Nothing in room or job metadata is trusted for clinic ident
 """
 
 import asyncio
-import contextlib
 import json
 import logging
 import uuid
@@ -37,6 +36,7 @@ from voice_agent.providers import ProviderNotConfigured, build_pipeline
 from voice_agent.runtime import CallRuntime
 from voice_agent.scheduling_client import SchedulingClient
 from voice_agent.settings import WorkerSettings
+from voice_agent.shutdown import make_shutdown_handler
 from voice_agent.states import StateTracker, Transport
 from voice_agent.tool_schemas import exposed_tool_schemas
 from voice_agent.tools import Toolbox
@@ -88,11 +88,7 @@ async def entrypoint(ctx: JobContext) -> None:
         ctx.shutdown(f"claim refused: {e.code}")
         return
 
-    recorder = EventRecorder(backend)
-    tracker = StateTracker()
-    box = Toolbox(call, SchedulingClient(http, call.clinic_id), recorder, tracker)
-    runtime = CallRuntime(call, box, recorder, tracker)
-    await runtime.start()
+    runtime: CallRuntime | None = None
     session: AgentSession[Any] | None = None
     finished = asyncio.Event()
 
@@ -100,13 +96,47 @@ async def entrypoint(ctx: JobContext) -> None:
         if finished.is_set():
             return
         finished.set()
-        usage = _usage(session) if session else {}
-        report = await runtime.finish(provider_usage=usage, error=error, transport_lost=lost)
-        with contextlib.suppress(Exception):
-            await backend.complete(report)
+        if runtime is not None:
+            usage = _usage(session) if session else {}
+            report = await runtime.finish(provider_usage=usage, error=error, transport_lost=lost)
+        else:
+            # Setup failed before the runtime existed: still tell the backend, so the call is not
+            # left "active" until the stale-session sweep notices.
+            report = {
+                "status": "failed",
+                "outcome": "failed",
+                "error": error or "worker_setup_failed",
+                "operation_ids": [],
+                "metrics": {"transport_lost": lost},
+                "provider_usage": {},
+            }
+        await backend.complete_with_retry(report)
         await http.aclose()
 
-    ctx.add_shutdown_callback(finish)
+    def record(kind: str, payload: dict[str, object]) -> None:
+        if runtime is not None:
+            runtime.rec.record(kind, payload)
+
+    # Registered right after the claim, before any setup that can fail. The handler takes the
+    # SDK's shutdown reason, so a normal room disconnect is not reported as an error.
+    ctx.add_shutdown_callback(make_shutdown_handler(finish, record))
+
+    try:
+        recorder = EventRecorder(backend)
+        tracker = StateTracker()
+        box = Toolbox(
+            call,
+            SchedulingClient(http, call.clinic_id, worker_secret=SETTINGS.worker_secret),
+            recorder,
+            tracker,
+        )
+        runtime = CallRuntime(call, box, recorder, tracker)
+        await runtime.start()
+    except Exception:
+        log.exception("worker setup failed after claim")
+        await finish(error="worker_setup_failed")
+        ctx.shutdown("setup failed")
+        return
 
     try:
         pipeline = build_pipeline(SETTINGS)

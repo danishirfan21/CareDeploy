@@ -93,7 +93,7 @@ async def make_actor(name: str, world: World) -> Actor:
     tracker = StateTracker()
     tracker.set_transport(Transport.CONNECTED)
     tracker.set_conversation(Conversation.READY)
-    sched = SchedulingClient(world.http, ctx.clinic_id)
+    sched = SchedulingClient(world.http, ctx.clinic_id, worker_secret=world.worker_secret)
 
     async def nosleep(_: float) -> None:
         return None

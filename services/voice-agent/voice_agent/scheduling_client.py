@@ -67,8 +67,13 @@ def classify(resp: httpx.Response) -> ApiResult:
 class SchedulingClient:
     """All calls are scoped to one clinic; the patient bearer token is passed per call."""
 
-    def __init__(self, http: httpx.AsyncClient, clinic_id: uuid.UUID) -> None:
+    def __init__(
+        self, http: httpx.AsyncClient, clinic_id: uuid.UUID, *, worker_secret: str = ""
+    ) -> None:
         self._http = http
+        # Only the patient-search call carries it (that route is for the trusted worker); the
+        # secret is never sent with patient-token calls or placed in a URL.
+        self._worker_secret = worker_secret
         self._base = f"/api/clinics/{clinic_id}"
 
     async def _send(
@@ -80,8 +85,11 @@ class SchedulingClient:
         key: str | None = None,
         json: Any = None,
         params: dict[str, Any] | None = None,
+        worker: bool = False,
     ) -> ApiResult:
         headers: dict[str, str] = {}
+        if worker and self._worker_secret:
+            headers["X-Voice-Worker-Secret"] = self._worker_secret
         if token:
             headers["Authorization"] = f"Bearer {token}"
         if key:
@@ -112,7 +120,7 @@ class SchedulingClient:
         return await self._send("GET", "/availability", params=params)
 
     async def find_patients(self, name: str) -> ApiResult:
-        return await self._send("GET", "/patients", params={"name": name})
+        return await self._send("GET", "/patients", params={"name": name}, worker=True)
 
     async def verify(self, patient_id: uuid.UUID, dob: str, last4: str) -> ApiResult:
         return await self._send(

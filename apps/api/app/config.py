@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     voice_worker_secret: str = ""
     voice_agent_name: str = "caredeploy-voice"
     voice_token_ttl_seconds: int = 600
+    # An active call whose worker has sent no state for this long is finalized by the lifecycle
+    # sweep. The worker heartbeats every 15 s, so this tolerates several missed beats.
+    voice_stale_seconds: int = 90
 
     # Operations (M5). No prices are built in: point COST_RATES_FILE at a rate file you maintain.
     cost_rates_file: str = ""

@@ -10,6 +10,7 @@ matching `EVAL_DB_NAME`) are ever dropped.
 
 import os
 import re
+import secrets
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -255,6 +256,9 @@ class World:
     variables: dict[str, str] = field(default_factory=dict)
     baseline: dict[str, int] = field(default_factory=dict)
     tokens: dict[str, str] = field(default_factory=dict)
+    # The patient directory is a trusted-worker route. The evaluation world authenticates its
+    # simulated worker with a random secret that exists only in this process.
+    worker_secret: str = ""
 
     def clinic_id(self, which: str) -> uuid.UUID:
         if which == "other":
@@ -431,6 +435,9 @@ async def build_world(scenario: Scenario, source: SourceConfig) -> World:
     clock = FixedClock(now)
     faults = ScriptedFaults()
     app = create_app()
+    worker_secret = secrets.token_urlsafe(24)
+    world_settings = get_settings().model_copy(update={"voice_worker_secret": worker_secret})
+    app.dependency_overrides[get_settings] = lambda: world_settings
     app.dependency_overrides[get_clock] = lambda: clock
     app.dependency_overrides[get_faults] = lambda: faults
     transport = LossyTransport(ASGITransport(app=app))
@@ -458,6 +465,7 @@ async def build_world(scenario: Scenario, source: SourceConfig) -> World:
         config=source.config,
         version=source.version,
         variables=compute_variables(source.config, now),
+        worker_secret=worker_secret,
     )
     for tname in ("standard_type", "escalation_type"):
         if tname in world.variables:

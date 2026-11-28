@@ -16,9 +16,9 @@ from app.models import (
     ConfigVersion,
     Deployment,
     EvalRun,
-    Operation,
 )
 from app.ops import classify as cl
+from app.ops.lifecycle import classify_session, ledger_for
 from app.ops.pricing import RateTable, estimate
 from app.ops.redact import safe
 from app.schemas.clinic import ClinicConfig
@@ -64,42 +64,6 @@ def local_range(zone: ZoneInfo, start: date, end: date) -> tuple[datetime, datet
 
 
 # ------------------------------------------------------------------------ classification -----
-async def ledger_for(db: AsyncSession, cs: CallSession) -> list[Operation]:
-    ids: list[uuid.UUID] = []
-    for raw in cs.operation_ids or []:
-        try:
-            ids.append(uuid.UUID(str(raw)))
-        except ValueError:
-            continue
-    if not ids:
-        return []
-    rows = (
-        await db.scalars(
-            select(Operation)
-            .where(Operation.clinic_id == cs.clinic_id, Operation.id.in_(ids))
-            .order_by(Operation.created_at)
-        )
-    ).all()
-    return list(rows)
-
-
-async def classify_session(db: AsyncSession, cs: CallSession, now: datetime | None = None) -> None:
-    """Set the verified classification from the call record and the operations ledger. Does not
-    commit. Safe to repeat: a finished call is reclassified from the same evidence."""
-    ops = await ledger_for(db, cs)
-    result = cl.classify(
-        status=cs.status,
-        outcome=cs.outcome,
-        escalation_reason=cs.escalation_reason,
-        error=cs.error,
-        transport_lost=bool((cs.metrics or {}).get("transport_lost")),
-        ops=[cl.LedgerOp(str(o.id), o.operation_type, o.status) for o in ops],
-    )
-    cs.outcome_class = result.outcome_class
-    cs.task_type = result.task_type
-    cs.classified_at = now or datetime.now(UTC)
-
-
 async def classify_pending(db: AsyncSession, clinic_id: uuid.UUID) -> int:
     """Lazy backfill for finished calls that predate classification (older M3 records)."""
     rows = (

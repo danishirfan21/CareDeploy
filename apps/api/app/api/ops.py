@@ -14,7 +14,9 @@ from app.config import Settings, get_settings
 from app.db.session import get_session
 from app.models import Clinic
 from app.ops import calls, metrics
+from app.ops.lifecycle import finalize_stale
 from app.ops.pricing import load_rates
+from app.scheduling.runtime import Clock, get_clock
 from app.schemas.ops import CallDetail, CallList, MetricsOut
 
 router = APIRouter(tags=["call operations"])
@@ -49,9 +51,14 @@ async def list_calls(
     q: Annotated[str | None, Query(max_length=80)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    settings: Settings = Depends(get_settings),
+    clock: Clock = Depends(get_clock),
 ) -> CallList:
     clinic = await _clinic(session, clinic_id)
     _check_range(date_from, date_to)
+    await finalize_stale(
+        session, clock(), stale_seconds=settings.voice_stale_seconds, clinic_id=clinic_id
+    )
     out = await calls.list_calls(
         session,
         clinic,
@@ -72,8 +79,16 @@ async def get_call(
     session_id: uuid.UUID,
     session: Db,
     settings: Settings = Depends(get_settings),
+    clock: Clock = Depends(get_clock),
 ) -> CallDetail:
     clinic = await _clinic(session, clinic_id)
+    await finalize_stale(
+        session,
+        clock(),
+        stale_seconds=settings.voice_stale_seconds,
+        clinic_id=clinic_id,
+        session_id=session_id,
+    )
     detail = await calls.call_detail(
         session, clinic, session_id, load_rates(settings.cost_rates_file)
     )

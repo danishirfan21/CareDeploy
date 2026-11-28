@@ -147,7 +147,7 @@ async def make_rig(world: World, clinic_name: str = "Northstar Family Medicine")
         __import__("voice_agent.states", fromlist=["Transport"]).Transport.CONNECTED
     )
     tracker.set_conversation(Conversation.READY)
-    sched = SchedulingClient(http, ctx.clinic_id)
+    sched = SchedulingClient(http, ctx.clinic_id, worker_secret=WORKER["X-Voice-Worker-Secret"])
 
     async def nosleep(_: float) -> None:
         return None

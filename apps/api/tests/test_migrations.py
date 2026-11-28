@@ -185,3 +185,50 @@ def test_operations_migration_keeps_calls_and_is_reversible(scratch: str) -> Non
         assert conn.execute("SELECT count(*) FROM call_sessions").fetchone() == (1,)
 
     assert _alembic("upgrade", "head").returncode == 0
+
+
+def test_voice_lifecycle_migration_is_additive_and_reversible(scratch: str) -> None:
+    """0007 adds the worker-completion marker and a status index; worker-ended calls are marked,
+    others are left for the lifecycle sweep, and the downgrade removes only what it added."""
+    assert _alembic("upgrade", "0006").returncode == 0
+    clinic = uuid.uuid4()
+    worker_call, browser_call = uuid.uuid4(), uuid.uuid4()
+    with psycopg.connect(scratch, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO clinics (id, name, specialty, location, timezone, phone, email) "
+            "VALUES (%s, 'Legacy Voice', 's', 'l', 'America/Chicago', '555', 'a@b.example')",
+            (clinic,),
+        )
+        conn.execute(
+            "INSERT INTO config_versions (id, clinic_id, version, snapshot) "
+            "VALUES (%s, %s, 1, '{}'::jsonb)",
+            (uuid.uuid4(), clinic),
+        )
+        for cid, by in ((worker_call, "worker"), (browser_call, "browser")):
+            conn.execute(
+                "INSERT INTO call_sessions (id, clinic_id, config_version, room_name, status, "
+                "dev_actor, token_expires_at, ended_at, ended_by) VALUES "
+                "(%s, %s, 1, %s, 'completed', 'local-dev-operator', now(), now(), %s)",
+                (cid, clinic, f"room-{cid}", by),
+            )
+    assert _alembic("upgrade", "head").returncode == 0
+    with psycopg.connect(scratch) as conn:
+        marked = dict(
+            conn.execute("SELECT id, worker_completed_at IS NOT NULL FROM call_sessions").fetchall()
+        )
+        assert marked == {worker_call: True, browser_call: False}
+        assert conn.execute("SELECT to_regclass('public.ix_call_sessions_status')").fetchone() != (
+            None,
+        )
+    assert _alembic("downgrade", "0006").returncode == 0
+    with psycopg.connect(scratch) as conn:
+        cols = {
+            r[0]
+            for r in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'call_sessions'"
+            )
+        }
+        assert "worker_completed_at" not in cols
+        assert conn.execute("SELECT count(*) FROM call_sessions").fetchone() == (2,)
+    assert _alembic("upgrade", "head").returncode == 0
