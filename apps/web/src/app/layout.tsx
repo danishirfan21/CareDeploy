@@ -16,7 +16,7 @@ const mono = JetBrains_Mono({
 export const viewport: Viewport = { viewportFit: "cover" };
 
 export const metadata: Metadata = {
-  title: "CareDeploy",
+  title: { default: "CareDeploy", template: "%s · CareDeploy" },
   description: "Multi-clinic voice-agent deployment platform",
 };
 
