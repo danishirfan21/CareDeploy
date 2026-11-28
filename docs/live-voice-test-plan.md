@@ -115,3 +115,16 @@ Executed against a real LiveKit Cloud project with no speech or language model i
 | A participant joins a room with that token (the browser's join, made with the Python SDK, not a browser) | Passed after one retry; the first signal attempt timed out |
 | `python -m voice_agent.worker start` registers with LiveKit Cloud (`registered worker`) | Passed; no job was dispatched |
 | Browser join, microphone, agent job claim, speech, tools | Not Run |
+
+## First live inference call (2026-11-28)
+
+One short call on `VOICE_PROVIDER=livekit_inference` (models `deepgram/nova-3`, `openai/gpt-4.1-mini`, `cartesia/sonic-2`), Northstar, billed to the LiveKit project, no OpenAI key. This is **not** a pass of any numbered test: no booking, rescheduling, cancellation or tool call was attempted.
+
+- **First attempt failed** (call `f77d3dad`, outcome failed, "job crashed", 0.1 s, no model used): the worker imported the silero plugin inside a job thread and LiveKit requires plugin registration on the main thread. Fixed in commit 1aa1564 with a regression test; the OpenAI path had the same flaw.
+- **Second attempt** (call `bcca23bf`): the worker claimed the job, the transcript recorded the caller's speech and a spoken-style agent reply about the clinic's appointment types, the call completed (classified abandoned: no scheduling action), and provider usage recorded STT 21.5 s, TTS 13.8 s (264 characters) and LLM 1,745 input and 40 output tokens. One response latency was observed: 594 ms.
+- **Observations, not yet explained:** the caller's final transcript was cut off after "I'd like to book"; the transcript shows no agent greeting before the caller spoke; the worker logged "VAD inference is slower than realtime" and several event-loop-blocked warnings (SSL context and OpenAI imports on first use). Whether the reply was audible and correctly pronounced was not assessed in this log review.
+
+| Test | Result |
+| --- | --- |
+| TEST-01 Basic connectivity | Partial: connection, speech recognition, model reply and TTS usage observed once; greeting not observed; audibility not recorded |
+| TEST-02 to TEST-13 | Not Run |
