@@ -13,9 +13,14 @@ export default function ErrorPage({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
-  const details = [error.digest && `Reference: ${error.digest}`, error.message]
-    .filter(Boolean)
-    .join("\n");
+  // Raw error text is for developers: it can expose internals, and users cannot act on it. In
+  // production only the short reference code is shown, so a user can quote it in a report.
+  const details =
+    process.env.NODE_ENV === "production"
+      ? ""
+      : [error.digest && `Reference: ${error.digest}`, error.message]
+          .filter(Boolean)
+          .join(" · ");
   return (
     <StatusPage
       testId="error-state"
