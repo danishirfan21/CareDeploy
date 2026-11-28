@@ -12,7 +12,7 @@ export default function NotFound() {
     <StatusPage
       testId="not-found"
       tone="neutral"
-      pill="404 · Not found"
+      pill="404"
       title="Page not found"
       chip={path ? <>Route: {path}</> : undefined}
       actions={

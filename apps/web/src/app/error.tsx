@@ -20,7 +20,7 @@ export default function ErrorPage({
     <StatusPage
       testId="error-state"
       tone="danger"
-      pill="Unexpected error"
+      pill="Error"
       title="Something went wrong"
       chip={error.digest ? <>Reference: {error.digest}</> : undefined}
       actions={
