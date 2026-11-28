@@ -38,6 +38,43 @@ body {
   outline-offset: 2px;
 }
 
+/* Tailwind v4 resets buttons to the default cursor. Restore a pointer on everything clickable and
+   a not-allowed cursor on disabled controls. In the base layer so component classes still win. */
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"],
+  a[href],
+  summary,
+  select:not(:disabled),
+  label[for],
+  input:is(
+      [type="checkbox"],
+      [type="radio"],
+      [type="submit"],
+      [type="button"],
+      [type="file"]
+    ):not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  /* Remove the 300 ms tap delay and double-tap zoom on controls. */
+  button,
+  a[href],
+  summary,
+  select,
+  [role="tab"] {
+    touch-action: manipulation;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
