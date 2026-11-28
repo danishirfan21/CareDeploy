@@ -47,3 +47,52 @@ Illegal transitions raise `InvalidTransition` (see `voice_agent/states.py`). A t
 
 - A new session uses the clinic's **active deployment**, not the latest published version, and stores `config_version` and `deployment_id`. The worker claim returns the stored version, so promotions and rollbacks never change a call already in progress.
 - When a session reaches a terminal state, its outcome is classified from persisted evidence (the scheduling ledger, status and events) into `completed`, `escalated`, `failed`, `abandoned`, `interrupted` or `unknown`. Sessions that have not ended have no class. See [operations.md](operations.md).
+
+## Lifecycle reliability repair (F1, F2, F3, F4, F6, F12)
+
+Local, deterministic evidence only. None of this was exercised against a real LiveKit server, a real worker crash or real browser audio; see VD-21 to VD-23 in [verification-debt.md](verification-debt.md).
+
+### Readiness stages (F4)
+
+A worker claim says nothing about audio. The Playground derives, in the frontend (`apps/web/src/lib/voice/readiness.ts`), from the backend status, transport events and worker live state: `session_created` -> `worker_claimed` -> `agent_joined` -> `media_ready` -> `conversation_active` -> `completed` | `failed`. The call goes live only when the agent participant has joined the room; the 30 s agent-join timeout stays armed after a claim until then (with different wording if claimed but never joined). The stages are not stored by the backend.
+
+- **Reproduction:** claim the session and never join the agent: the old UI showed an active call and cancelled the join timeout.
+- **Root cause:** the UI treated backend `active` (a worker claim) as "agent ready" and disarmed the timeout.
+- **Fix:** `deriveReadiness`, `agentJoined` tracked from the transport, timeout kept armed.
+- **Evidence:** Playwright "a worker claim alone does not make the call live" (the test transport holds the agent back).
+- **Uncertainty:** the join signal comes from the SDK participant kind; media actually flowing is not measured.
+
+### Shutdown reasons (F1)
+
+`JobContext.add_shutdown_callback` (livekit-agents 1.8.13) passes the reason only to a callback that declares a parameter; a zero-argument callback is wrapped and the reason is dropped. The worker now registers `async def on_shutdown(reason)` (`voice_agent/shutdown.py`) directly after the claim.
+
+- **Reproduction:** the previous callback reported every shutdown, including "room disconnected", as a crash.
+- **Root cause:** the reason was discarded and a fixed error recorded.
+- **Fix:** normal reasons (room disconnected, user requested, operator left, parent process shutdown, simulation completed, our own claim and config refusals) record no error. Only `"job crashed"` is a failure (`worker_crashed`, transport lost). An unrecognised reason is recorded but not claimed to be a failure. A failure before registration goes through a fallback failed report; post-claim setup errors report `worker_setup_failed`.
+- **Evidence:** `services/voice-agent/tests/test_shutdown.py` registers through the real `JobContext.add_shutdown_callback` and checks the reason arrives.
+- **Uncertainty:** the "job crashed" string and the kill path come from the installed SDK source; a real crash was not triggered.
+
+### Completion race, missing completion and stale sessions (F2, F3)
+
+- **Reproduction:** browser end and worker complete concurrently: the later write overwrote the other's status, so a booking that succeeded could be recorded as failed. A worker killed after booking left the session `active` forever.
+- **Root cause:** an unlocked read-modify-write on `call_sessions`, no completion bookkeeping, no stale-session handling.
+- **Fix:** end, claim, event ingest, state push and complete lock the row (`SELECT ... FOR UPDATE`). `worker_completed_at` (migration 0007) makes completion idempotent: a duplicate only merges operation ids. A ledger success overrides a failed or generic-error outcome (the error is kept in `metrics.worker_error`). Operations link to a call by recorded ids, by tool "finished" events and by the idempotency-key prefix `voice-<first 8 of session id>-`, so the ledger is found even if the worker died. The worker retries completion a bounded 4 times (0.5, 1, 2 s backoff) and re-pushes live state every 15 s as a heartbeat.
+- **Stale sweep:** `finalize_stale` (`app/ops/lifecycle.py`) runs lazily on session read, session create and call list/detail, under `FOR UPDATE SKIP LOCKED` so concurrent sweeps do not collide. An active session silent for `VOICE_STALE_SECONDS` (default 90) becomes `completed` if the ledger shows a success, else `failed` (`worker_lost`, `ended_by=system`). Unclaimed sessions past the token window plus 5 minutes become `abandoned`. A late worker completion supersedes a system finalization. There is no background loop: if nobody reads, nothing is swept until someone does.
+- **Evidence:** `apps/api/tests/test_voice_lifecycle.py` (17 tests: both orders, a locked interleaving, concurrent calls, duplicates, crash after booking, disconnect before and after worker completion, stale cases, SKIP LOCKED, flaky and down completion endpoint), `services/voice-agent/tests/test_completion_retry.py`, the 0007 migration test.
+- **Uncertainty:** timing is tested with a controllable clock and PostgreSQL row locks, not real worker deaths. The new regression tests were reasoned to fail against the old code; each was not re-run against it.
+
+### Patient lookup (F6)
+
+- **Reproduction:** `GET /patients?name=%` returned every patient, and the route needed no credentials.
+- **Root cause:** user input went into a LIKE pattern unescaped, and there was no caller check.
+- **Fix:** `autoescape=True` on name and phone matching; blank searches rejected; the route requires the worker secret (`X-Voice-Worker-Secret`: 401 wrong or missing, 503 if the server has none configured). The browser never holds the secret: the dev console calls `/dev-api/patients`, a Next route handler that reads the server-only `CAREDEPLOY_DEV_WORKER_SECRET`, and answers 404 in a production build unless dev pages are enabled.
+- **Evidence:** `test_scheduling_api.py` (anonymous, wrong secret, no secret, `%` and `_` probes, cross-clinic, valid lookup), and the Playwright proxy test (no secret in browser requests, API anonymous 401).
+- **Uncertainty:** a shared static secret is a development mechanism, not production-grade access control, and no such claim is made.
+
+### Browser audio (F12)
+
+- **Reproduction:** a browser that blocks autoplay gave a silent agent with no indication.
+- **Root cause:** the adapter ignored the SDK's playback-status event and offered no gesture to unblock.
+- **Fix:** `RoomEvent.AudioPlaybackStatusChanged` drives `audio_playback`; an Enable audio button calls `room.startAudio()` from a click and reports success or failure; listeners and audio elements are removed on disconnect, with one element per track sid.
+- **Evidence:** `apps/web/e2e/livekit-transport.spec.ts` (a stand-in Room emitting the SDK's real event names), and Playwright blocked, enable and failed-retry tests with the test transport.
+- **Uncertainty:** no real autoplay block was triggered and no audio was heard.

@@ -2,7 +2,7 @@
 
 What has actually been verified, by what, and what has not. Statuses are **Passed**, **Failed**, **Blocked** (cannot run here) and **Not Run**. A blocked or unrun item is never upgraded by inference: passing simulated tests does not verify live speech.
 
-Date of last update: 2026-11-25. Evidence references are test files or documents in this repository.
+Date of last update: 2026-11-29. Evidence references are test files or documents in this repository.
 
 | Category | Status | Evidence | Notes |
 | --- | --- | --- | --- |
@@ -23,3 +23,4 @@ Date of last update: 2026-11-25. Evidence references are test files or documents
 | CI | Passed | `.github/workflows/ci.yml`; GitHub Actions run on commit 8111064 | The first run (f50b880) failed in the frontend job: `LayoutProps` was missing on a clean checkout because typecheck ran before Next generated route types. Fixed with `next typegen` in the typecheck script; all six jobs then passed. Earlier M2.5 to M5 runs also failed, under the old workflow. Live voice tests are not part of CI. |
 | Docker Compose | Not Run | `docker-compose.yml` | Statically reviewed; Docker is unavailable on the development machine. |
 | Clean setup on a fresh machine | Not Run | `README.md` | Commands follow the same steps used locally; not replayed on a clean host. |
+| Voice lifecycle reliability (F1-F4, F6, F12) | Passed (local) | `apps/api/tests/test_voice_lifecycle.py`, `services/voice-agent/tests/test_shutdown.py`, `test_completion_retry.py`, `apps/web/e2e/voice.spec.ts`, `livekit-transport.spec.ts`, `scheduling-dev.spec.ts` | Simulated workers and a test transport only. Does not prove real audio, real SDK crash behavior or real autoplay handling (VD-21 to VD-23). |

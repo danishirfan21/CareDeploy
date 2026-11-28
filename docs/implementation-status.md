@@ -1,5 +1,22 @@
 # Implementation status
 
+## Voice lifecycle reliability repair (2026-11-29): F1, F2, F3, F4, F6, F12 FIXED AND TESTED LOCALLY; NOT verified against real LiveKit, a real worker crash or real audio; NOT pushed
+
+Details, root causes and per-bug uncertainty are in [voice-session-lifecycle.md](voice-session-lifecycle.md). New verification debt: VD-21 to VD-23.
+
+### Verified (actually executed)
+- Backend full pytest: **the full suite was NOT completed** (stopped at the user's request after about 52 of 272 tests with no failures; no scratch databases left). What did run to completion in focused runs: test_voice_lifecycle.py (17 passed), the patient-lookup tests in test_scheduling_api.py, the new classify tests, test_migrations.py (5 passed). ruff, ruff format and strict mypy (`mypy app`, 63 files) clean.
+- Voice service: 51 passed; ruff and `mypy voice_agent` clean.
+- Frontend: eslint (0 warnings), tsc, `next build` pass; prettier clean except the generated `test-results/.last-run.json`.
+- Playwright: voice, scheduling-dev and livekit-transport specs 16 of 16 passed. The full-suite run had 6 failures (clinics create flow, two evaluations tests, an evaluations mobile test, navigation, operations deployment). Re-running those four spec files gave 20 passed and 1 failed; the failure (`activity lists persisted evaluation runs`) passed alone with `--timeout=180000`. It waits for an evaluation run, and one single-scenario evaluation took about 74 s in pytest on this machine today. I did not run the pre-change code, so I cannot say whether the slowdown is caused by this work; the earlier recorded evaluation timing was 41 s for 20 scenarios (`test-performance.md`). The default 30 s test timeout is therefore treated as machine slowness, not as a proven non-regression.
+- A stale scratch database (`caredeploy_test_ev..._t`) failed `test_single_scenario_passes_and_is_isolated` once; after dropping it the test passed.
+
+### Not verified
+- Real LiveKit, real SDK shutdown on a crash, a real worker kill, real autoplay blocking and audible audio (VD-21 to VD-23). Local lifecycle tests do not prove real audio.
+- The new regression tests were reasoned to fail on the old code; each was not re-run against it.
+- The stale sweep is lazy (runs on read, create and list); with no reader nothing is swept.
+- The patient-lookup worker secret is a development mechanism, not production-grade access control.
+
 ## M6 - Final integration, reliability, safety, demo preparation (2026-11-25): IMPLEMENTATION AND DEMONSTRATION PREPARATION COMPLETE; NOT fully live-voice verified; pushed (GitHub Actions passed for 5d8a0f6, 5069533 and 69de076)
 
 ### Verified (actually executed)
