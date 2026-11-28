@@ -110,3 +110,15 @@ test("component preview renders sample data (development page)", async ({
   const failing = page.getByText("Sample failing scenario");
   await expect(failing).toBeVisible();
 });
+
+test("an unknown route shows the 404 page with the route and a way home", async ({
+  page,
+}) => {
+  const response = await page.goto("/clinics/does-not-exist/nope");
+  expect(response?.status()).toBe(404);
+  const view = page.getByTestId("not-found");
+  await expect(view).toContainText("Page not found");
+  await expect(view).toContainText("/clinics/does-not-exist/nope");
+  await view.getByRole("link", { name: "Return to home" }).click();
+  await expect(page).toHaveURL("/");
+});
