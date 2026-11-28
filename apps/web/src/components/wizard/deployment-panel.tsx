@@ -198,7 +198,7 @@ export function DeploymentPanel({ clinicId }: { clinicId: string }) {
             </label>
             <select
               id="rollback-target"
-              className="min-h-10 rounded-xl border border-line bg-surface px-3 text-sm"
+              className="min-h-10 rounded-xl border border-line bg-surface px-3 text-sm outline-none focus:border-accent focus:ring-1 focus:ring-accent"
               value={target ?? ""}
               onChange={(e) =>
                 setTarget(e.target.value ? Number(e.target.value) : null)

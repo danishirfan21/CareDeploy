@@ -32,10 +32,14 @@ body {
   line-height: 22px;
 }
 
-/* Visible keyboard focus everywhere; form controls use a teal border instead (see ui.tsx). */
-:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+/* Visible keyboard focus everywhere; form controls use a teal border instead (see ui.tsx).
+   In the base layer: unlayered CSS would beat the `outline-none` utility and stack an outline on
+   top of the border and ring. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
 }
 
 /* Tailwind v4 resets buttons to the default cursor. Restore a pointer on everything clickable and
