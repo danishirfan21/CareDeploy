@@ -1,13 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { useSyncExternalStore } from "react";
 import { Icon } from "@/components/icons";
 import { StatusPage } from "@/components/status-page";
 import { primaryBtn, secondaryBtn } from "@/components/ui";
 
+const noop = () => () => {};
+
 export default function NotFound() {
-  const path = usePathname();
+  // The 404 shell is rendered on the server without the visited URL, so the route is read from
+  // the browser only (null during server render and hydration) to avoid a hydration mismatch.
+  const path = useSyncExternalStore(
+    noop,
+    () => window.location.pathname,
+    () => null,
+  );
   return (
     <StatusPage
       testId="not-found"
