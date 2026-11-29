@@ -12,7 +12,7 @@ export function StatusPage({
 }: {
   testId: string;
   tone: "neutral" | "danger";
-  pill: string;
+  pill?: string;
   title: string;
   children: React.ReactNode;
   chip?: React.ReactNode;
@@ -24,13 +24,15 @@ export function StatusPage({
       data-testid={testId}
       className="mx-auto flex min-h-[70vh] w-full max-w-xl flex-col items-center justify-center px-4 py-12 text-center"
     >
-      <div className="mb-6 inline-flex items-center gap-2 rounded-full bg-surface-low px-3 py-1 font-mono text-[11px] font-medium uppercase tracking-wider text-muted">
-        <span
-          aria-hidden
-          className={`h-1.5 w-1.5 rounded-full ${tone === "danger" ? "bg-danger" : "bg-primary"}`}
-        />
-        {pill}
-      </div>
+      {pill && (
+        <div className="mb-6 inline-flex items-center gap-2 rounded-full bg-surface-low px-3 py-1 font-mono text-[11px] font-medium uppercase tracking-wider text-muted">
+          <span
+            aria-hidden
+            className={`h-1.5 w-1.5 rounded-full ${tone === "danger" ? "bg-danger" : "bg-primary"}`}
+          />
+          {pill}
+        </div>
+      )}
       <h1 className="text-[28px] font-semibold leading-9 tracking-[-0.03em] md:text-4xl md:leading-[44px]">
         {title}
       </h1>
