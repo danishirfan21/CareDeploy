@@ -44,6 +44,21 @@ NEEDS_VERIFIED_PATIENT = {
     "propose_reschedule",
     "propose_cancellation",
 }
+# Tools that read or change per-call state (pending proposal, verification, commits). The two
+# read-only lookups are left out so a slow lookup never delays a confirmation.
+STATEFUL_TOOLS = {
+    "verify_patient",
+    "get_patient_appointments",
+    "propose_booking",
+    "propose_reschedule",
+    "propose_cancellation",
+    "confirm_operation",
+    "withdraw_pending_proposal",
+    "get_operation_status",
+    "request_human_escalation",
+}
+# After waiting for the lock, a commit that landed meanwhile answers these truthfully.
+SETTLED_BY_COMMIT = {"confirm_operation", "withdraw_pending_proposal"}
 OUTCOME_FOR_ACTION = {
     "book": "appointment_booked",
     "reschedule": "appointment_rescheduled",
@@ -235,6 +250,10 @@ class Toolbox:
             return OUTCOME_FOR_ACTION[self.committed[-1]["action"]]
         if self.escalation_reason:
             return "escalated"
+        # One lock per call. LiveKit runs the tools of one LLM turn concurrently; everything that
+        # reads or changes the pending proposal, the verification state or the ledger of commits
+        # goes through here one at a time. Other calls have their own Toolbox and are unaffected.
+        self._state_lock = asyncio.Lock()
         if self.used_information_tools:
             return "information_provided"
         return "no_action"
@@ -337,17 +356,38 @@ class Toolbox:
                 "This clinic has not enabled clinic information for the voice agent.",
                 guidance="Offer a human hand-off for that question.",
             )
-        if name in NEEDS_VERIFIED_PATIENT and not self.verified:
-            self.tracker.set_conversation(Conversation.WAITING_VERIFICATION)
-            return ToolResult(
-                ok=False,
-                status="needs_input",
-                code="verification_required",
-                message="The caller has not been verified yet.",
-                guidance="Ask for full name, date of birth and last four digits of the phone "
-                "number, then call verify_patient.",
-            )
-        return await handler(args)
+        if name not in STATEFUL_TOOLS:
+            return await handler(args)
+        commits_seen = len(self.committed)
+        async with self._state_lock:
+            if len(self.committed) > commits_seen and name in SETTLED_BY_COMMIT:
+                return self._already_committed()
+            if name in NEEDS_VERIFIED_PATIENT and not self.verified:
+                self.tracker.set_conversation(Conversation.WAITING_VERIFICATION)
+                return ToolResult(
+                    ok=False,
+                    status="needs_input",
+                    code="verification_required",
+                    message="The caller has not been verified yet.",
+                    guidance="Ask for full name, date of birth and last four digits of the "
+                    "phone number, then call verify_patient.",
+                )
+            return await handler(args)
+
+    def _already_committed(self) -> ToolResult:
+        """A confirm or withdraw that waited for the lock while the change was committed. Saying
+        "nothing to confirm" or "nothing was changed" here would be false."""
+        last = self.committed[-1]
+        return ToolResult(
+            ok=True,
+            status="ok",
+            code="already_committed",
+            operation_id=last.get("operation_id"),
+            message="That change was already completed a moment ago.",
+            data={"action": last["action"]},
+            guidance="Tell the caller it is already done. If they wanted something different, "
+            "they can ask to change or cancel it as a new request.",
+        )
 
     # ---------------------------------------------------------------- helpers -----------------
     def _resolve_type(self, text: str) -> AppointmentTypeInfo | ToolResult:

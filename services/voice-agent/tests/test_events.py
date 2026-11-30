@@ -31,7 +31,7 @@ def test_redaction_is_recursive() -> None:
 
 async def test_order_and_dedupe() -> None:
     r = Reporter()
-    rec = EventRecorder(r)  # type: ignore[arg-type]
+    rec = EventRecorder(r)
     rec.record("transcript", {"text": "hi"}, event_id="item:1")
     rec.record("transcript", {"text": "hi again"}, event_id="item:1")
     rec.record("system", {"event": "x"})

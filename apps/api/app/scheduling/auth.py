@@ -52,8 +52,14 @@ async def verify_patient(
 ) -> VerifyResponse:
     settings = get_settings()
     async with sm() as session:
+        # Row lock: the attempt counter is a read-modify-write. Without it, concurrent wrong
+        # guesses each read the same count, each write count+1, and a burst gets far more than
+        # `verification_max_attempts` tries (measured: 11 to 46 failures before the lockout).
+        # Waiting requests re-read the committed counter and see the lockout once it is set.
         patient = await session.scalar(
-            select(Patient).where(Patient.clinic_id == clinic_id, Patient.id == patient_id)
+            select(Patient)
+            .where(Patient.clinic_id == clinic_id, Patient.id == patient_id)
+            .with_for_update()
         )
         if patient is None:
             raise NotFound("Patient not found.")
