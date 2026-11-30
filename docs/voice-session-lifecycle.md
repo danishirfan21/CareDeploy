@@ -81,6 +81,17 @@ A worker claim says nothing about audio. The Playground derives, in the frontend
 - **Evidence:** `apps/api/tests/test_voice_lifecycle.py` (17 tests: both orders, a locked interleaving, concurrent calls, duplicates, crash after booking, disconnect before and after worker completion, stale cases, SKIP LOCKED, flaky and down completion endpoint), `services/voice-agent/tests/test_completion_retry.py`, the 0007 migration test.
 - **Uncertainty:** timing is tested with a controllable clock and PostgreSQL row locks, not real worker deaths. The new regression tests were reasoned to fail against the old code; each was not re-run against it.
 
+### Phase 4/5 reliability repairs (H1-H6, H9)
+
+Source-level verification only: every item below is tested with fakes, a controllable clock and PostgreSQL, not with a real LiveKit server or worker.
+
+- **H1/H2 finalization and shutdown.** The `close` event fires before shutdown callbacks and the callbacks have no timeout, so a hung report could exceed the supervisor's 10 s `close_timeout`. One finalizer task now owns the final report: it waits up to 3 s for the shutdown reason, a crash dominates a later normal verdict, and the budgets are report 1.0 s, completion 6.0 s (3.0 s per attempt), telemetry 1.5 s, 8.5 s in total. Completion is sent before telemetry. Tests: `test_finalizer.py`, `test_worker_lifecycle.py`.
+- **H3 claim retry.** The worker sends `ctx.job.id`; the API stores `worker_job_id` (migration 0008). A repeated claim from the same job on an `active`, not-completed session returns the same answer; a different room is 403, anything else 409. Only 5xx, 429 and transport errors are retried. Tests: `test_voice_claim.py`, `test_claim_retry.py`.
+- **H4 tool concurrency.** Tools in one LLM turn run concurrently. One lock per `Toolbox` serializes the stateful tools; the read-only clinic and availability tools are not queued. A confirm or withdraw that waited while a commit landed answers `already_committed`. Tests: `test_tool_concurrency.py`.
+- **H5 lockout accounting.** `verify_patient` reads the patient row `FOR UPDATE`, so concurrent wrong attempts cannot all pass the counter check. Tests: `test_verification_concurrency.py`.
+- **H6 data handling.** See [data-retention.md](data-retention.md).
+- **H9 end time.** When the sweep ends a silent call it uses the last heartbeat as `ended_at`, sets `end_estimated=true` (migration 0009) and the duration is measured to that time, so a sweep an hour late no longer reports an hour of call. A late worker completion replaces status, outcome and error but keeps the estimated end. `PUT /state` on an ended call is rejected (409 `session_ended`); `POST /events` on an ended call is accepted for audit (append-only, deduplicated, scrubbed) and changes nothing else. An unclaimed session that is abandoned has no duration. Booking outcomes from the ledger stay authoritative. Tests: `test_call_end_time.py`.
+
 ### Patient lookup (F6)
 
 - **Reproduction:** `GET /patients?name=%` returned every patient, and the route needed no credentials.
