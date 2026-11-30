@@ -179,7 +179,28 @@ class CallRuntime:
         error: str | None = None,
         transport_lost: bool = False,
     ) -> dict[str, Any]:
-        """Stop pumping, drain events, and build the completion payload."""
+        """Stop pumping, build the completion payload, then push the final state and flush the
+        remaining events. The worker calls ``finish_report`` and ``drain`` separately so the
+        authoritative report is sent before optional telemetry."""
+        report = await self.finish_report(
+            provider_usage=provider_usage, error=error, transport_lost=transport_lost
+        )
+        await self.drain()
+        return report
+
+    async def drain(self) -> None:
+        """Optional telemetry: the final live state and any events not yet delivered."""
+        await self.rec.push_state({**self.live_state(), "ended": True})
+        await self.rec.flush()
+
+    async def finish_report(
+        self,
+        *,
+        provider_usage: dict[str, Any] | None = None,
+        error: str | None = None,
+        transport_lost: bool = False,
+    ) -> dict[str, Any]:
+        """Stop pumping and build the completion payload. Makes no network call."""
         if self._task:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -216,8 +237,6 @@ class CallRuntime:
         }
         unknown = self.box.last_unknown
         summary = _summary(outcome, self.box.committed, unknown is not None)
-        await self.rec.push_state({**self.live_state(), "ended": True})
-        await self.rec.flush()
         return {
             "status": "failed" if error and outcome == "failed" else "completed",
             "outcome": outcome,

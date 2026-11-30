@@ -352,16 +352,28 @@ async def claim(
     if body.room_name != cs.room_name:
         raise _err(403, "room_mismatch", "Room does not belong to this call session.")
     now = clock()
-    if cs.status != "created":
+    retry = (
+        cs.status == "active"
+        and cs.worker_completed_at is None
+        and body.job_id is not None
+        and cs.worker_job_id == body.job_id
+    )
+    if retry:
+        # The same dispatch job asking again (its first response was lost): answer it again
+        # without moving the clock. Any other job or worker is still refused below.
+        pass
+    elif cs.status != "created":
         raise _err(409, "session_not_claimable", f"Call session is already {cs.status}.")
-    if now > cs.token_expires_at + timedelta(minutes=5):
-        cs.status = "abandoned"
+    else:
+        if now > cs.token_expires_at + timedelta(minutes=5):
+            cs.status = "abandoned"
+            await db.commit()
+            raise _err(409, "session_expired", "Call session expired before the worker joined.")
+        cs.status = "active"
+        cs.started_at = now
+        cs.live_state_at = now  # the stale-session clock starts at the claim
+        cs.worker_job_id = body.job_id
         await db.commit()
-        raise _err(409, "session_expired", "Call session expired before the worker joined.")
-    cs.status = "active"
-    cs.started_at = now
-    cs.live_state_at = now  # the stale-session clock starts at the claim
-    await db.commit()
     _, cv = await _published(db, cs.clinic_id, cs.config_version)
     return WorkerContext(
         call_session_id=cs.id,

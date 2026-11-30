@@ -92,6 +92,9 @@ class CallSession(Base):
     # Set once, when the worker's own completion report is accepted. A terminal session without it
     # was ended by the browser or the lifecycle sweep, and its outcome comes from the ledger only.
     worker_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The dispatch job that claimed this call. A claim retried by the SAME job (its response was
+    # lost) is answered again; any other job, or a missing id, is refused once the call is active.
+    worker_job_id: Mapped[str | None] = mapped_column(String(80))
 
 
 class CallEvent(Base):

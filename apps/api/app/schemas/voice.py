@@ -89,6 +89,8 @@ class CallEventsOut(BaseModel):
 
 class WorkerClaim(BaseModel):
     room_name: str = Field(min_length=1, max_length=120)
+    # The LiveKit dispatch job id. It makes a retried claim idempotent for that job only.
+    job_id: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class WorkerContext(BaseModel):

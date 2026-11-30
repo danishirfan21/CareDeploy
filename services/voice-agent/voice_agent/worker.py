@@ -31,6 +31,7 @@ from livekit.agents import (
 
 from voice_agent.backend import BackendClient, BackendError
 from voice_agent.events import EventRecorder
+from voice_agent.finalizer import Finalizer
 from voice_agent.instructions import build_instructions
 from voice_agent.providers import ProviderNotConfigured, build_pipeline
 from voice_agent.runtime import CallRuntime
@@ -63,6 +64,37 @@ def _usage(session: AgentSession[Any]) -> dict[str, Any]:
         return {}
 
 
+_background: set["asyncio.Task[None]"] = set()
+
+
+def _spawn(coro: Any) -> None:
+    """Run a fire-and-forget coroutine without losing its reference or its exception."""
+    task = asyncio.create_task(coro)
+    _background.add(task)
+
+    def done(t: "asyncio.Task[None]") -> None:
+        _background.discard(t)
+        if not t.cancelled() and t.exception() is not None:
+            log.error("background task failed: %r", t.exception())
+
+    task.add_done_callback(done)
+
+
+def _minimal_report(
+    error: str, lost: bool, operation_ids: list[str] | None = None
+) -> dict[str, Any]:
+    """The smallest honest completion report. The backend still reconciles it with the ledger, so a
+    booking that did commit is not turned into a failed call."""
+    return {
+        "status": "failed",
+        "outcome": "failed",
+        "error": error,
+        "operation_ids": operation_ids or [],
+        "metrics": {"transport_lost": lost},
+        "provider_usage": {},
+    }
+
+
 def _ts(created_at: float | None) -> datetime | None:
     return datetime.fromtimestamp(created_at, UTC) if created_at else None
 
@@ -81,45 +113,61 @@ async def entrypoint(ctx: JobContext) -> None:
     )
     backend = BackendClient(http, session_id, SETTINGS.worker_secret)
     try:
-        call = await backend.claim(ctx.job.room.name)
+        call = await backend.claim_with_retry(ctx.job.room.name, getattr(ctx.job, "id", None))
     except BackendError as e:
         log.error("claim refused: %s", e)
         await http.aclose()
         ctx.shutdown(f"claim refused: {e.code}")
         return
+    except httpx.HTTPError as e:
+        # Every attempt failed in transit. If the backend did commit the claim, the stale-session
+        # sweep finalizes the call; nothing can be reported without a claimed session.
+        log.error("claim failed after retries: %s", type(e).__name__)
+        await http.aclose()
+        ctx.shutdown("claim unavailable")
+        return
+    except BaseException:
+        await http.aclose()
+        raise
 
     runtime: CallRuntime | None = None
     session: AgentSession[Any] | None = None
-    finished = asyncio.Event()
 
-    async def finish(error: str | None = None, lost: bool = False) -> None:
-        if finished.is_set():
-            return
-        finished.set()
-        if runtime is not None:
-            usage = _usage(session) if session else {}
-            report = await runtime.finish(provider_usage=usage, error=error, transport_lost=lost)
-        else:
+    async def build_report(error: str | None, lost: bool) -> dict[str, Any]:
+        if runtime is None:
             # Setup failed before the runtime existed: still tell the backend, so the call is not
             # left "active" until the stale-session sweep notices.
-            report = {
-                "status": "failed",
-                "outcome": "failed",
-                "error": error or "worker_setup_failed",
-                "operation_ids": [],
-                "metrics": {"transport_lost": lost},
-                "provider_usage": {},
-            }
-        await backend.complete_with_retry(report)
-        await http.aclose()
+            return _minimal_report(error or "worker_setup_failed", lost)
+        usage = _usage(session) if session else {}
+        return await runtime.finish_report(provider_usage=usage, error=error, transport_lost=lost)
+
+    def fallback_report(error: str | None, lost: bool) -> dict[str, Any]:
+        ids = list(runtime.box.operation_ids) if runtime is not None else []
+        return _minimal_report(error or "finalization_error", lost, ids)
+
+    async def complete(report: dict[str, Any], budget: float, attempt: float) -> bool:
+        return await backend.complete_with_retry(report, budget=budget, attempt_timeout=attempt)
+
+    async def drain() -> None:
+        if runtime is not None:
+            await runtime.drain()
+
+    fin = Finalizer(
+        build_report=build_report,
+        fallback_report=fallback_report,
+        complete=complete,
+        drain=drain,
+        close=http.aclose,
+    )
 
     def record(kind: str, payload: dict[str, object]) -> None:
         if runtime is not None:
             runtime.rec.record(kind, payload)
 
     # Registered right after the claim, before any setup that can fail. The handler takes the
-    # SDK's shutdown reason, so a normal room disconnect is not reported as an error.
-    ctx.add_shutdown_callback(make_shutdown_handler(finish, record))
+    # SDK's shutdown reason, so a normal room disconnect is not reported as an error, and it awaits
+    # the one finalization task, so the SDK keeps the job alive until the report was delivered.
+    ctx.add_shutdown_callback(make_shutdown_handler(fin.finish, record))
 
     try:
         recorder = EventRecorder(backend)
@@ -134,7 +182,7 @@ async def entrypoint(ctx: JobContext) -> None:
         await runtime.start()
     except Exception:
         log.exception("worker setup failed after claim")
-        await finish(error="worker_setup_failed")
+        await fin.finish(error="worker_setup_failed")
         ctx.shutdown("setup failed")
         return
 
@@ -142,7 +190,7 @@ async def entrypoint(ctx: JobContext) -> None:
         pipeline = build_pipeline(SETTINGS)
     except ProviderNotConfigured as e:
         runtime.on_pipeline_error("provider", str(e), recoverable=False)
-        await finish(error="provider_not_configured: " + ", ".join(e.missing))
+        await fin.finish(error="provider_not_configured: " + ", ".join(e.missing))
         ctx.shutdown("provider not configured")
         return
 
@@ -165,7 +213,7 @@ async def entrypoint(ctx: JobContext) -> None:
     def operator_left(participant: Any) -> None:
         # The browser hung up (or lost its connection for good): end the call.
         runtime.rec.record("system", {"event": "operator_disconnected"})
-        asyncio.create_task(_shutdown("operator left"))
+        _spawn(_shutdown("operator left"))
 
     async def _shutdown(reason: str) -> None:
         if session:
@@ -217,10 +265,21 @@ async def entrypoint(ctx: JobContext) -> None:
 
     @session.on("close")
     def _close(ev: Any) -> None:
-        asyncio.create_task(finish(error=str(ev.error) if ev.error else None))
+        # Only notes the close: the reason the job is ending arrives later (SDK 1.8.13 closes the
+        # session first), and the finalizer decides once it has it.
+        fin.note_close(str(ev.error) if ev.error else None)
 
-    await session.start(agent=agent, room=room)
-    await session.say(call.config.agent.greeting, allow_interruptions=True)
+    try:
+        await session.start(agent=agent, room=room)
+        await session.say(call.config.agent.greeting, allow_interruptions=True)
+    except BaseException as e:
+        if not isinstance(e, asyncio.CancelledError):
+            # The call cannot continue. Mark it before the SDK closes the session and emits a
+            # clean-looking close event, so it is never reported as a successful call.
+            log.exception("worker failed after the session started")
+            record("system", {"event": "worker_exception", "type": type(e).__name__})
+            fin.crash()
+        raise
 
 
 if __name__ == "__main__":
