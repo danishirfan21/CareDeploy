@@ -33,7 +33,7 @@ Browser (apps/web /playground)            Backend (apps/api)                    
 
 ## Persistence
 
-`call_sessions` and `call_events` (migration `0004`, additive). Stored: finalized transcript turns, tool started/finished events, state changes, operation ids and the outcome, duration and error. Not stored: audio, interim transcripts, secrets, date of birth, phone digits, tokens. Redaction runs in the worker and again in the backend.
+`call_sessions` and `call_events` (migration `0004`, additive). Stored: finalized transcript turns, tool started/finished events, state changes, operation ids and the outcome, duration and error. Transcript text is stored as spoken (synthetic callers; see [data-retention.md](data-retention.md)). Free-text tool arguments are stored as their length only. Not stored: audio, interim transcripts (live state only, cleared at call end), secrets, date of birth or phone digits as tool arguments, tokens. A key-name screen runs in the worker, on ingest and on read; it does not inspect values.
 
 ## Providers and cost
 

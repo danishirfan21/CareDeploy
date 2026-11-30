@@ -189,8 +189,9 @@ class CallRuntime:
         return report
 
     async def drain(self) -> None:
-        """Optional telemetry: the final live state and any events not yet delivered."""
-        await self.rec.push_state({**self.live_state(), "ended": True})
+        """Optional telemetry: events not yet delivered. They are accepted after the completion
+        report for audit. The final live state is not pushed: ``/complete`` marks the state ended,
+        and the API refuses live state for an ended call."""
         await self.rec.flush()
 
     async def finish_report(

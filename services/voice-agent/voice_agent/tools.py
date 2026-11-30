@@ -194,6 +194,22 @@ class Metrics:
         }
 
 
+# Arguments that carry what the caller said or free text the model composed. Their content is
+# already in the transcript (or is the clinic-facing reason stored on the call), so the tool event
+# keeps only the size: enough to debug "was the argument empty or huge" without a second copy.
+FREE_TEXT_ARGS = {"caller_words", "reason"}
+
+
+def loggable_args(raw: dict[str, Any]) -> dict[str, Any]:
+    """Tool arguments as recorded in the event log: identifiers and enums as given, free text
+    reduced to its length. Sensitive keys (date of birth, phone digits) are dropped by the
+    recorder's key screen; they are never needed to debug a call."""
+    out: dict[str, Any] = {}
+    for k, v in raw.items():
+        out[k] = {"chars": len(v)} if k in FREE_TEXT_ARGS and isinstance(v, str) else v
+    return out
+
+
 def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9 ]+", "", text.lower()).strip()
 
@@ -234,6 +250,10 @@ class Toolbox:
         self.escalation_reason: str | None = None
         self.used_information_tools = False
         self._n = 0
+        # One lock per call. LiveKit runs the tools of one LLM turn concurrently; everything that
+        # reads or changes the pending proposal, the verification state or the ledger of commits
+        # goes through here one at a time. Other calls have their own Toolbox and are unaffected.
+        self._state_lock = asyncio.Lock()
 
     # ---------------------------------------------------------------- bookkeeping --------------
     def note_user_turn(self, text: str) -> None:
@@ -250,10 +270,6 @@ class Toolbox:
             return OUTCOME_FOR_ACTION[self.committed[-1]["action"]]
         if self.escalation_reason:
             return "escalated"
-        # One lock per call. LiveKit runs the tools of one LLM turn concurrently; everything that
-        # reads or changes the pending proposal, the verification state or the ledger of commits
-        # goes through here one at a time. Other calls have their own Toolbox and are unaffected.
-        self._state_lock = asyncio.Lock()
         if self.used_information_tools:
             return "information_provided"
         return "no_action"
@@ -277,7 +293,7 @@ class Toolbox:
         started = time.perf_counter()
         self.rec.record(
             "tool",
-            {"call_id": call_id, "name": name, "phase": "started", "args": raw},
+            {"call_id": call_id, "name": name, "phase": "started", "args": loggable_args(raw)},
             event_id=f"tool:{call_id}:started",
         )
         prior_conv = self.tracker.conversation

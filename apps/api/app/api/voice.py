@@ -220,7 +220,7 @@ def _read(cs: CallSession, clinic_name: str, agent_name: str) -> VoiceSessionRea
         operation_ids=list(cs.operation_ids or []),
         metrics=cs.metrics or {},
         provider_usage=cs.provider_usage or {},
-        live_state=cs.live_state or {},
+        live_state=scrub(cs.live_state or {}),
         dev_actor=cs.dev_actor,
     )
 
@@ -316,7 +316,7 @@ async def list_events(
                 seq=r.seq,
                 kind=r.kind,  # type: ignore[arg-type]
                 occurred_at=r.occurred_at,
-                payload=r.payload,
+                payload=scrub(r.payload),  # again on read: rows predate the current key screen
                 received_at=r.received_at,
             )
             for r in rows

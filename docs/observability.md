@@ -44,7 +44,7 @@ Rate file example:
 
 ## Redaction and logging
 
-Event payloads and call detail are redacted by `app/ops/redact.py` (secrets, tokens, date of birth, phone) and bounded in size. Server logs carry codes and ids, not message bodies. Audio is not recorded.
+Event payloads and call state are screened by key name by `app/ops/redact.py` (secrets, tokens, date of birth, phone; case and separators ignored) on ingest and again on read, and bounded in size. The screen does not inspect values: final transcript text is stored as spoken, because the call record is the product and callers are synthetic. Free-text tool arguments are recorded as their length only; interim speech is live-only and cleared when the call ends. Server logs carry codes and ids, not message bodies. Audio is not recorded. See `docs/data-retention.md`.
 
 ## Not provided
 

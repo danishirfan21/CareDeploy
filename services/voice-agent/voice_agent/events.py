@@ -4,36 +4,57 @@ Events are reported to the backend over the authenticated worker channel (not th
 browser). Every event has a stable ``event_id`` and a monotonically increasing ``seq`` so the
 backend can deduplicate retries and the UI can order and merge without duplicates.
 
-Redaction happens here first (the backend scrubs again): date of birth, phone digits, bearer and
-confirmation tokens are never recorded.
+Sensitive *keys* (date of birth, phone, tokens, secrets) are dropped here first and the backend
+drops them again. That is all the redaction does: it does not inspect values, so a date of birth
+spoken by the caller is stored in the transcript text. What is persisted, for how long and why is
+in ``docs/data-retention.md``; this project is for synthetic data only.
 """
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 log = logging.getLogger("voice_agent.events")
 
-FORBIDDEN = {
-    "date_of_birth",
-    "dob",
+# Key-name screen for event and state payloads. It is a net under the real control, which is to not
+# put sensitive values into payloads at all (see ``docs/data-retention.md``): it only catches keys
+# that are named like what they hold, and says nothing about values or free text. The API applies the
+# same rule (``app/ops/redact.py``); both are checked against the same list of example keys.
+_EXACT = {"dob", "ssn", "pin", "last4"}
+_CONTAINS = (
+    "dateofbirth",
+    "birthdate",
+    "birthday",
     "phone",
-    "phone_last4",
-    "token",
-    "access_token",
-    "confirmation_token",
-    "authorization",
-    "authorization_token",
-    "api_key",
+    "mobile",
+    "password",
+    "passwd",
     "secret",
-}
+    "apikey",
+    "authorization",
+    "credential",
+    "bearer",
+    "cookie",
+)
+_NOT_A_PHONE_NUMBER = ("microphone", "headphone", "earphone", "speakerphone")
+
+
+def is_sensitive_key(key: object) -> bool:
+    """True if a payload key is named like a credential or a patient identifier. Case, separators
+    and camelCase do not matter: ``dateOfBirth``, ``date-of-birth`` and ``DOB`` are the same key.
+    Token *counts* (``input_tokens``) are not tokens and are kept."""
+    n = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    for word in _NOT_A_PHONE_NUMBER:
+        n = n.replace(word, "")
+    return n in _EXACT or n.endswith("token") or any(part in n for part in _CONTAINS)
 
 
 def redact(value: Any) -> Any:
     if isinstance(value, dict):
-        return {k: redact(v) for k, v in value.items() if k.lower() not in FORBIDDEN}
+        return {k: redact(v) for k, v in value.items() if not is_sensitive_key(k)}
     if isinstance(value, list):
         return [redact(v) for v in value]
     return value

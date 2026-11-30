@@ -43,7 +43,7 @@ Troubleshooting path: call → failed action → error category → operation id
 
 ## Redaction
 
-Stored event payloads, the call detail and the technical section pass through `app/ops/redact.py`, which removes secrets, tokens, patient identifiers (date of birth, phone) and caps string and list sizes. Audio is never recorded.
+Stored event payloads, the call detail and the technical section pass through `app/ops/redact.py`, which drops keys named like secrets, tokens or patient identifiers (date of birth, phone) and caps string and list sizes. It matches key names only, not values or free text; transcript text is stored as spoken (synthetic callers). Audio is never recorded. See `docs/data-retention.md`.
 
 ## Limits
 
