@@ -97,6 +97,7 @@ class CallDetail(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     duration_seconds: float | None
+    end_estimated: bool = False
     ended_by: str | None
     escalation_reason: str | None
     error: str | None

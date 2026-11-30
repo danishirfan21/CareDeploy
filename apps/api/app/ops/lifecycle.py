@@ -13,6 +13,7 @@ API processes and needs no browser to stay connected.
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,17 +54,44 @@ async def ledger_for(db: AsyncSession, cs: CallSession) -> list[Operation]:
     return list(rows)
 
 
+def ended_live_state(live: dict[str, Any] | None) -> dict[str, Any]:
+    """Live state of a call that is over. Interim caller speech is held only while the call is live
+    (it is partial, unconfirmed text and may be a date of birth or phone number mid-sentence), so it
+    is cleared the moment the call ends by any finisher."""
+    return {**(live or {}), "interim_user": "", "ended": True}
+
+
 def finish(
-    cs: CallSession, status: str, now: datetime, ended_by: str, outcome: str | None = None
+    cs: CallSession,
+    status: str,
+    now: datetime,
+    ended_by: str,
+    outcome: str | None = None,
+    *,
+    ended_at: datetime | None = None,
+    estimated: bool = False,
 ) -> bool:
     """Move a live call to a terminal status once. Returns False (and changes nothing) if it has
-    already ended, which is what makes every finisher idempotent."""
+    already ended, which is what makes every finisher idempotent.
+
+    ``now`` is when this finisher ran. ``ended_at`` is when the call actually ended, if that is
+    known to differ (the sweep passes the last time the worker was heard from, with
+    ``estimated=True``): the duration is measured to it, never to the moment of detection."""
     if cs.status in TERMINAL:
         return False
+    begin = cs.started_at or cs.created_at
+    end = ended_at or now
     cs.status = status
-    cs.ended_at = now
+    cs.ended_at = end
+    cs.end_estimated = estimated
+    cs.live_state = ended_live_state(cs.live_state)
     cs.ended_by = ended_by
-    cs.duration_seconds = round((now - (cs.started_at or cs.created_at)).total_seconds(), 3)
+    # A call nobody ever started has no duration to report; it was abandoned, not held.
+    cs.duration_seconds = (
+        None
+        if estimated and cs.started_at is None
+        else round(max((end - begin).total_seconds(), 0.0), 3)
+    )
     if outcome and not cs.outcome:
         cs.outcome = outcome
     return True
@@ -94,6 +122,13 @@ async def classify_session(db: AsyncSession, cs: CallSession, now: datetime | No
     cs.outcome_class = result.outcome_class
     cs.task_type = result.task_type
     cs.classified_at = now or datetime.now(UTC)
+
+
+def _last_seen(cs: CallSession, now: datetime) -> datetime:
+    """Last time the worker was known to be alive, kept within [start of call, now]."""
+    start = cs.started_at or cs.created_at
+    seen = cs.live_state_at or start
+    return min(max(seen, start), now)
 
 
 async def finalize_stale(
@@ -150,16 +185,20 @@ async def finalize_stale(
     for cs in rows:
         before = (cs.status, cs.outcome_class, cs.error, len(cs.operation_ids or []))
         if cs.status == "created":
-            finish(cs, "abandoned", now, "system")
+            finish(cs, "abandoned", now, "system", estimated=True)
         elif cs.status == "active":
             ops = await ledger_for(db, cs)
+            # The sweep did not see the call end. The last sign of life is the best evidence of
+            # when it did, and it is flagged as an estimate; "now" would count the whole silent
+            # gap as call time.
+            last_seen = _last_seen(cs, now)
             if any(o.status == "succeeded" for o in ops):
-                finish(cs, "completed", now, "system")
+                finish(cs, "completed", now, "system", ended_at=last_seen, estimated=True)
             else:
-                finish(cs, "failed", now, "system")
+                finish(cs, "failed", now, "system", ended_at=last_seen, estimated=True)
                 cs.error = cs.error or WORKER_LOST
             cs.metrics = {**(cs.metrics or {}), "finalized_by": "lifecycle_sweep"}
-            cs.live_state = {**(cs.live_state or {}), "ended": True}
+            cs.live_state = ended_live_state(cs.live_state)
         await classify_session(db, cs, now)
         if before != (cs.status, cs.outcome_class, cs.error, len(cs.operation_ids or [])):
             changed += 1

@@ -322,6 +322,7 @@ async def call_detail(
         started_at=cs.started_at and _aware(cs.started_at),
         ended_at=cs.ended_at and _aware(cs.ended_at),
         duration_seconds=cs.duration_seconds,
+        end_estimated=cs.end_estimated,
         ended_by=cs.ended_by,
         escalation_reason=cs.escalation_reason,
         error=cs.error,

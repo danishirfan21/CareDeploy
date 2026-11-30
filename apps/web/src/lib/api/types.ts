@@ -174,6 +174,7 @@ export interface VoiceSession {
   ended_at: string | null;
   duration_seconds: number | null;
   ended_by: string | null;
+  end_estimated?: boolean;
   escalation_reason: string | null;
   error: string | null;
   operation_ids: string[];
@@ -436,6 +437,7 @@ export interface CallDetail {
   ended_at: string | null;
   duration_seconds: number | null;
   ended_by: string | null;
+  end_estimated?: boolean;
   escalation_reason: string | null;
   error: string | null;
   summary: string | null;

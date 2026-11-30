@@ -29,6 +29,7 @@ from app.models import CallEvent, CallSession, Clinic, ConfigVersion, Deployment
 from app.ops.lifecycle import (
     WORKER_LOST,
     classify_session,
+    ended_live_state,
     finalize_stale,
     finish,
     ledger_for,
@@ -212,6 +213,7 @@ def _read(cs: CallSession, clinic_name: str, agent_name: str) -> VoiceSessionRea
         started_at=cs.started_at,
         ended_at=cs.ended_at,
         duration_seconds=cs.duration_seconds,
+        end_estimated=cs.end_estimated,
         ended_by=cs.ended_by,
         escalation_reason=cs.escalation_reason,
         error=cs.error,
@@ -388,6 +390,10 @@ async def claim(
 @router.post("/voice/worker/sessions/{session_id}/events", dependencies=[Depends(require_worker)])
 async def ingest_events(session_id: uuid.UUID, body: CallEventsIn, db: Db) -> CallEventsAccepted:
     cs = await _session(db, session_id, lock=True)
+    # Decision (H9): events are accepted on an ended call too. They are append-only, de-duplicated
+    # by event id and scrubbed, so a late batch (a worker flushing after the sweep finalized the
+    # call, or after the browser hung up) adds audit detail and cannot reopen or rewrite the
+    # call's status, end time or outcome. Only live state (below) is refused once ended.
     rows = [
         {
             "id": uuid.uuid4(),
@@ -439,6 +445,12 @@ async def put_state(
     session_id: uuid.UUID, body: LiveStateIn, db: Db, clock: Clock = Depends(get_clock)
 ) -> dict[str, bool]:
     cs = await _session(db, session_id, lock=True)
+    if cs.status in TERMINAL:
+        # Late heartbeat from a worker the sweep (or the browser) already ended. Live state only
+        # means something while the call is live; accepting it would move live_state_at past
+        # ended_at and could present an ended call as active. The worker's own completion report,
+        # not this push, is what reconciles a call that was finalized without it.
+        raise _err(409, "session_ended", "The call has ended; live state is no longer accepted.")
     cs.live_state = scrub(body.state)
     cs.live_state_at = clock()
     await db.commit()
@@ -471,6 +483,9 @@ async def complete(
     if superseded:
         # The sweep finalized this call while the worker was silent; the worker's own report is
         # better evidence than "worker_lost", so it replaces that finalization.
+        # ended_at / end_estimated / duration_seconds are left as the sweep set them: they describe
+        # the last sign of life, and the arrival time of this late report is not when the call
+        # ended. The report replaces the status, outcome and error only.
         cs.status = status
         cs.ended_by = "worker"
         if cs.error == WORKER_LOST:
@@ -494,7 +509,7 @@ async def complete(
             metrics = {**metrics, "worker_error": body.error[:200]}
     cs.metrics = metrics
     cs.provider_usage = scrub(body.provider_usage)
-    cs.live_state = {**(cs.live_state or {}), "ended": True}
+    cs.live_state = ended_live_state(cs.live_state)
     cs.worker_completed_at = now
     await classify_session(db, cs, now)
     await db.commit()

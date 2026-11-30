@@ -1,7 +1,8 @@
 """Voice call sessions (M3). One row per call; events are reported by the worker and de-duplicated.
 
-No audio is stored. Transcript events hold finalized text only; tool events hold redacted
-arguments (never date of birth, phone digits or tokens).
+No audio is stored. Transcript events hold finalized text as spoken (synthetic callers; see
+docs/data-retention.md). Tool events hold arguments with sensitive keys dropped and free text
+reduced to its length. `end_estimated` marks an end time inferred from the last heartbeat.
 """
 
 import uuid
@@ -9,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -18,6 +20,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -72,6 +75,9 @@ class CallSession(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     duration_seconds: Mapped[float | None] = mapped_column(Float)
+    # True when ``ended_at`` is the last time the worker was heard from, because nothing observed
+    # the hang-up (the stale-session sweep). Not the time the sweep happened to notice.
+    end_estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
     ended_by: Mapped[str | None] = mapped_column(String(20))
     escalation_reason: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
